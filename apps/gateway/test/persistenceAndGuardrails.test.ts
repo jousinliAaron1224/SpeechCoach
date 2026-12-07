@@ -184,6 +184,8 @@ describe("Voice Turn Pipeline Seam: sign-in, persistence and audio cache", () =>
     const denied = await client.waitFor((e) => e.type === "turn.error");
     expect(denied).toMatchObject({ code: "AUTH_REQUIRED", recoverable: false });
     expect(client.received.some((e) => e.type === "session.ready")).toBe(false);
+    // The gateway hangs up, so the app shows itself as offline instead of half-connected
+    expect(client.isConnectionClosed()).toBe(true);
 
     client.received.length = 0;
     client.send({ type: "turn.start", turnId: "t1", mode: "tap", sampleRateHz: 16_000 });
@@ -350,7 +352,15 @@ describe("Voice Turn Pipeline Seam: abuse guardrails", () => {
 
     expect((await start("token-anon", "device-a")).type).toBe("session.ready");
     expect((await start("token-anon", "device-a")).type).toBe("session.ready");
-    const limited = await start("token-anon", "device-a");
+    const limitedClient = createClient({
+      persistence: fake.persistence,
+      guardrails: shared,
+      deviceKey: "device-a",
+    });
+    limitedClient.send({ type: "session.start", accessToken: "token-anon" });
+    const limited = await limitedClient.waitFor((e) => e.type === "turn.error");
+    expect(limitedClient.isConnectionClosed()).toBe(true);
+    await limitedClient.connection.close();
     expect(limited).toMatchObject({ type: "turn.error", code: "RATE_LIMITED", recoverable: false });
     expect(limited.type === "turn.error" && limited.message).not.toMatch(/濫用|禁止|封鎖|錯誤/);
 
@@ -478,5 +488,40 @@ describe("Supabase persistence adapter", () => {
       method: "PATCH",
       body: { status: "completed", turn_count: 1, ended_at: expect.any(String) },
     });
+  });
+});
+
+describe("Session recorder telemetry", () => {
+  it("measures session duration from the user's first utterance, not from the first finished reply", async () => {
+    const { createSessionRecorder } = await import("../src/persistence/sessionRecorder.js");
+    let clockMs = 100_000;
+    const recorded: RecordedTurn[] = [];
+    const recorder = createSessionRecorder({
+      store: {
+        async startSession() {
+          return "db-session-1";
+        },
+        async recordTurn(turn) {
+          recorded.push(turn);
+        },
+        async completeSession() {},
+      },
+      user: MEMBER,
+      isChineseRescueEnabled: () => false,
+      now: () => clockMs,
+    });
+
+    recorder.observe({ type: "transcript.final", turnId: "t1", text: "Hello.", sttFinalizeMs: 200 });
+    clockMs += 7_800; // the AI reply takes a while to finish
+    recorder.observe({
+      type: "turn.completed",
+      turnId: "t1",
+      userText: "Hello.",
+      assistantText: "Hi!",
+      metrics: { sttFinalizeMs: 200, llmFirstTokenMs: 1, llmFirstSentenceMs: 1, ttsFirstAudioMs: 1, gatewayTtfaMs: 1 },
+    });
+    await recorder.close();
+
+    expect(recorded[0]!.telemetry).toEqual({ durationSeconds: 8, turnCount: 1, estimatedTtsChars: 3 });
   });
 });

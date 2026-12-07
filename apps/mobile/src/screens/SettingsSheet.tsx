@@ -100,10 +100,7 @@ export function SettingsSheet({
                   onPress={() => controller.setVoiceId(voice.voiceId)}
                   style={[styles.row, index > 0 && styles.rowDivider]}
                 >
-                  <View>
-                    <Text style={styles.rowTitle}>{voice.label}</Text>
-                    <Text style={styles.rowCaption}>{voice.voiceId}</Text>
-                  </View>
+                  <Text style={styles.rowTitle}>{voice.label}</Text>
                   <Text style={styles.rowCheck}>{active ? "✓" : ""}</Text>
                 </Pressable>
               );
@@ -154,7 +151,7 @@ function AccountSection({ account }: { account: AccountController }) {
     return (
       <View style={styles.card}>
         <Text style={styles.accountBody}>
-          {state.notice ?? "目前未連接帳號服務，對話紀錄不會被保存。"}
+          {state.notice ?? "目前離線使用，對話紀錄不會被保存。"}
         </Text>
       </View>
     );
@@ -180,7 +177,7 @@ function AccountSection({ account }: { account: AccountController }) {
             value={code}
             onChangeText={setCode}
             placeholder="驗證碼（選填）"
-            placeholderTextColor="#8A948F"
+            placeholderTextColor="#56635F"
             keyboardType="number-pad"
             autoCapitalize="none"
           />
@@ -201,7 +198,7 @@ function AccountSection({ account }: { account: AccountController }) {
             value={password}
             onChangeText={setPassword}
             placeholder="設定密碼（至少 8 個字元）"
-            placeholderTextColor="#8A948F"
+            placeholderTextColor="#56635F"
             secureTextEntry
             autoCapitalize="none"
           />
@@ -223,7 +220,7 @@ function AccountSection({ account }: { account: AccountController }) {
             value={email}
             onChangeText={setEmail}
             placeholder="Email"
-            placeholderTextColor="#8A948F"
+            placeholderTextColor="#56635F"
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
@@ -234,7 +231,7 @@ function AccountSection({ account }: { account: AccountController }) {
               value={password}
               onChangeText={setPassword}
               placeholder="密碼"
-              placeholderTextColor="#8A948F"
+              placeholderTextColor="#56635F"
               secureTextEntry
               autoCapitalize="none"
             />
@@ -254,11 +251,30 @@ function AccountSection({ account }: { account: AccountController }) {
           />
         </>
       ) : (
-        <SecondaryButton
-          label="登出"
-          disabled={state.busy}
-          onPress={() => void account.signOut()}
-        />
+        <>
+          <Text style={styles.accountBody}>
+            設定或更換密碼後，換裝置也能用這個 Email 登入。
+          </Text>
+          <TextInput
+            style={styles.input}
+            value={password}
+            onChangeText={setPassword}
+            placeholder="新密碼（至少 8 個字元）"
+            placeholderTextColor="#56635F"
+            secureTextEntry
+            autoCapitalize="none"
+          />
+          <PrimaryButton
+            label="更新密碼"
+            disabled={state.busy}
+            onPress={() => void account.changePassword(password)}
+          />
+          <SecondaryButton
+            label="登出"
+            disabled={state.busy}
+            onPress={() => void account.signOut()}
+          />
+        </>
       )}
     </View>
   );
@@ -332,6 +348,7 @@ const styles = StyleSheet.create({
   },
   closeButtonText: {
     fontSize: 15,
+    lineHeight: 23,
     fontWeight: "600",
     color: "#1E4D42",
   },

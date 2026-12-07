@@ -11,6 +11,18 @@ const region =
 async function main() {
   const { providerMode, providers, voiceId } = createProvidersFromEnv(process.env);
   const persistence = createPersistenceFromEnv(process.env);
+  if (
+    providerMode === "live" &&
+    !persistence &&
+    process.env.ALLOW_UNAUTHENTICATED_SESSIONS !== "true"
+  ) {
+    // Without Supabase the gateway cannot check who is talking, and would hand out paid
+    // AI provider usage to anyone who can reach it.
+    throw new Error(
+      "Live provider mode requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. " +
+        "Set ALLOW_UNAUTHENTICATED_SESSIONS=true only for local experiments.",
+    );
+  }
   const server = await createGatewayServer({
     port,
     host,

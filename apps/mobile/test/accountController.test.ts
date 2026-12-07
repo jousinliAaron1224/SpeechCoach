@@ -107,7 +107,7 @@ describe("Account flow: anonymous trial, keeping the account, and signing in", (
 
   it("upgrades a trial account with email + code + password while keeping the same user (so history is not lost)", async () => {
     const fake = createFakeAuthClient();
-    const switched: AuthUser[] = [];
+    const switched: Array<AuthUser | null> = [];
     const account = createAccountController({
       client: fake.client,
       onUserSwitched: (user) => switched.push(user),
@@ -172,10 +172,10 @@ describe("Account flow: anonymous trial, keeping the account, and signing in", (
       password: "a-good-password",
       user: { id: "user-7", email: "chris@example.com", isAnonymous: false },
     });
-    const switched: string[] = [];
+    const switched: Array<string | null> = [];
     const account = createAccountController({
       client: fake.client,
-      onUserSwitched: (user) => switched.push(user.id),
+      onUserSwitched: (user) => switched.push(user?.id ?? null),
     });
     await account.start();
 
@@ -219,5 +219,58 @@ describe("Account flow: anonymous trial, keeping the account, and signing in", (
     expect(account.getState()).toMatchObject({ status: "unavailable", user: null });
     expect(await account.getAccessToken()).toBeNull();
     expect(await account.loadPreferences()).toBeNull();
+  });
+});
+
+describe("Account flow: edge cases that must not leak one account into another", () => {
+  it("stops using the previous account when sign-out succeeds but a new trial cannot start", async () => {
+    const fake = createFakeAuthClient({
+      storedUser: { id: "user-7", email: "chris@example.com", isAnonymous: false },
+    });
+    const switched: Array<string | null> = [];
+    const account = createAccountController({
+      client: {
+        ...fake.client,
+        async signInAnonymously() {
+          throw new Error("rate limited");
+        },
+      },
+      onUserSwitched: (user) => switched.push(user?.id ?? null),
+    });
+    await account.start();
+
+    await account.signOut();
+
+    expect(account.getState()).toMatchObject({
+      user: null,
+      status: "unavailable",
+      busy: false,
+    });
+    expect(account.getState().accountLabel).not.toContain("chris@example.com");
+    expect(switched).toEqual([null]);
+  });
+
+  it("lets a signed-in user set or replace their password later (e.g. the app was closed before finishing sign-up)", async () => {
+    const fake = createFakeAuthClient({
+      storedUser: { id: "user-7", email: "chris@example.com", isAnonymous: false },
+    });
+    const account = createAccountController({ client: fake.client });
+    await account.start();
+
+    await account.changePassword("short");
+    expect(fake.calls).not.toContain("setPassword");
+
+    await account.changePassword("a-new-password");
+    expect(fake.calls).toContain("setPassword");
+    expect(account.getState().notice).toBe("密碼已更新。");
+    expect(fake.accounts.get("chris@example.com")?.password).toBe("a-new-password");
+  });
+
+  it("does not offer password changes to an anonymous trial user", async () => {
+    const fake = createFakeAuthClient();
+    const account = createAccountController({ client: fake.client });
+    await account.start();
+    await account.changePassword("a-new-password");
+    expect(fake.calls).not.toContain("setPassword");
   });
 });

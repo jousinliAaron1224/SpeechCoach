@@ -867,3 +867,176 @@ describe("Mobile Conversation Flow Seam: sign-in token, AI speed/voice and repla
     );
   });
 });
+
+describe("Mobile Conversation Flow Seam: replay keeps the last complete reply", () => {
+  it("does not let an interrupted reply replace the replayable one, and still replays while offline", async () => {
+    let closeListener: (() => void) | null = null;
+    const harness = createFakeMobileHarness();
+    const controller = createConversationController({
+      transport: {
+        connect(handlers) {
+          closeListener = handlers.onClose;
+          return harness.transport.connect(handlers);
+        },
+      },
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+    });
+    controller.connect();
+    harness.emitServerOpen();
+    harness.emitServerEvent({
+      type: "session.ready",
+      sessionId: "sess-1",
+      region: "ap-northeast-1",
+      providerMode: "live",
+    });
+
+    const audioChunk = (turnId: string, pcmBase64: string) =>
+      harness.emitServerEvent({
+        type: "assistant.audio.chunk",
+        turnId,
+        sentenceIndex: 0,
+        chunkIndex: 0,
+        pcmBase64,
+        sampleRateHz: 24_000,
+        text: "Sure.",
+      });
+
+    // Turn 1 completes cleanly
+    await controller.onMicPressIn();
+    const first = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    audioChunk(first, "Y29tcGxldGU=");
+    harness.emitServerEvent({
+      type: "turn.completed",
+      turnId: first,
+      userText: "Hi.",
+      assistantText: "Sure.",
+      metrics: { sttFinalizeMs: 1, llmFirstTokenMs: 1, llmFirstSentenceMs: 1, ttsFirstAudioMs: 1, gatewayTtfaMs: 1 },
+    });
+    harness.finishAudioPlayback(first);
+
+    // Turn 2 breaks off halfway through its reply
+    await controller.onMicPressIn();
+    const second = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    audioChunk(second, "aGFsZg==");
+    harness.emitServerEvent({
+      type: "turn.error",
+      turnId: second,
+      code: "TTS_FAILED",
+      message: "語音播放串流暫時中斷，請再試一次。",
+      recoverable: true,
+    });
+
+    (closeListener as (() => void) | null)?.();
+    expect(controller.getState().connectionStatus).toBe("disconnected");
+
+    harness.playedChunks.length = 0;
+    controller.replayLastReply();
+    expect(harness.playedChunks.map((c) => c.pcmBase64)).toEqual(["Y29tcGxldGU="]);
+  });
+});
+
+describe("Mobile Conversation Flow Seam: reconnecting and switching accounts", () => {
+  function setupWithSockets() {
+    const harness = createFakeMobileHarness();
+    const sockets: Array<{
+      onOpen: () => void;
+      onEvent: (event: GatewayToClientEvent) => void;
+      onClose: () => void;
+      sent: ClientToGatewayMessage[];
+    }> = [];
+    const controller = createConversationController({
+      transport: {
+        connect(handlers) {
+          const socket = { ...handlers, sent: [] as ClientToGatewayMessage[] };
+          sockets.push(socket);
+          return {
+            send(msg) {
+              socket.sent.push(msg);
+            },
+            close() {},
+          };
+        },
+      },
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+    });
+    const ready = (index: number) => {
+      sockets[index]!.onOpen();
+      sockets[index]!.onEvent({
+        type: "session.ready",
+        sessionId: `sess-${index}`,
+        region: "ap-northeast-1",
+        providerMode: "live",
+      });
+    };
+    return { harness, controller, sockets, ready };
+  }
+
+  it("ignores a late close or event from a connection that has already been replaced", () => {
+    const { controller, sockets, ready } = setupWithSockets();
+    controller.connect();
+    ready(0);
+
+    controller.connect();
+    ready(1);
+    expect(controller.getState().connectionStatus).toBe("connected");
+
+    // The old socket finally reports its close, and a stray event
+    sockets[0]!.onClose();
+    sockets[0]!.onEvent({
+      type: "turn.error",
+      code: "SESSION_REPLACED",
+      message: "這個帳號已在另一個裝置開始對話，這裡先暫停。",
+      recoverable: false,
+    });
+
+    expect(controller.getState().connectionStatus).toBe("connected");
+    expect(controller.getState().bannerMessage).toBeNull();
+  });
+
+  it("starts a fresh conversation after an account switch: nothing from the previous account stays on screen", async () => {
+    const { controller, sockets, ready } = setupWithSockets();
+    controller.connect();
+    ready(0);
+    controller.setVoiceId("Eleanor");
+
+    await controller.onMicPressIn();
+    await controller.onMicPressOut();
+    sockets[0]!.onEvent({
+      type: "transcript.final",
+      turnId: "turn-1",
+      text: "Something private from the first account.",
+      sttFinalizeMs: 100,
+    });
+    sockets[0]!.onEvent({
+      type: "turn.completed",
+      turnId: "turn-1",
+      userText: "Something private from the first account.",
+      assistantText: "Noted.",
+      metrics: { sttFinalizeMs: 1, llmFirstTokenMs: 1, llmFirstSentenceMs: 1, ttsFirstAudioMs: 1, gatewayTtfaMs: 1 },
+    });
+    expect(controller.getState().messages).not.toEqual([]);
+
+    // The next account has no stored voice: back to the default
+    controller.applyStoredPreferences({ voiceId: null, ttsSpeed: 1.2 });
+    controller.startFreshConversation();
+
+    expect(controller.getState()).toMatchObject({
+      messages: [],
+      rescueCard: null,
+      canReplayLastReply: false,
+      phase: "idle",
+      connectionStatus: "connecting",
+      voiceId: null,
+    });
+    sockets[1]!.onOpen();
+    expect(sockets[1]!.sent).toEqual([
+      { type: "session.start", chineseRescueEnabled: true, ttsSpeed: 1.2 },
+    ]);
+  });
+});

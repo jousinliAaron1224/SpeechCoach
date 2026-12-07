@@ -60,6 +60,7 @@ export function attachGatewayConnection(
   // Without persistence configured (local mock/dev) every connection may talk right away.
   let sessionOpen = persistence === undefined;
   let closed = false;
+  let closePromise: Promise<void> | null = null;
 
   const sendEvent = (event: GatewayToClientEvent) => {
     recorder?.observe(event);
@@ -71,6 +72,15 @@ export function attachGatewayConnection(
     message: string,
   ) => {
     sendEvent({ type: "turn.error", code, message, recoverable: false });
+  };
+
+  /** Refuses the session and hangs up, so the client shows itself as offline. */
+  const refuseAndDisconnect = (
+    code: "AUTH_REQUIRED" | "RATE_LIMITED",
+    message: string,
+  ) => {
+    rejectSession(code, message);
+    closeConnection?.();
   };
 
   const session = createVoiceTurnSession({
@@ -120,7 +130,7 @@ export function attachGatewayConnection(
       }
       if (closed) return;
       if (!user) {
-        rejectSession("AUTH_REQUIRED", "登入狀態已過期，請重新開啟 App 再試一次。");
+        refuseAndDisconnect("AUTH_REQUIRED", "登入狀態已過期，請重新連線再試一次。");
         return;
       }
       if (
@@ -128,9 +138,9 @@ export function attachGatewayConnection(
         guardrails &&
         !guardrails.anonymousSessionStarts.tryConsume(deviceKey)
       ) {
-        rejectSession(
+        refuseAndDisconnect(
           "RATE_LIMITED",
-          "今天的試用練習已經很充實了，稍後再回來，或登入帳號繼續練習。",
+          "試用練習先休息一下，稍後再回來，或登入帳號繼續練習。",
         );
         return;
       }
@@ -263,13 +273,17 @@ export function attachGatewayConnection(
       }
     },
 
-    async close() {
-      closed = true;
-      currentTurnId = null;
-      releaseStreamClaim?.();
-      releaseStreamClaim = null;
-      await session.close();
-      await recorder?.close();
+    close() {
+      // Idempotent: the socket closing and a server shutdown may both call this
+      closePromise ??= (async () => {
+        closed = true;
+        currentTurnId = null;
+        releaseStreamClaim?.();
+        releaseStreamClaim = null;
+        await session.close();
+        await recorder?.close();
+      })();
+      return closePromise;
     },
   };
 }
@@ -336,6 +350,8 @@ export async function createGatewayServer(
     path: "/ws",
   });
 
+  const openConnections = new Set<GatewayConnectionHandle>();
+
   wss.on("connection", (socket, request) => {
     const connection = attachGatewayConnection({
       region,
@@ -346,7 +362,7 @@ export async function createGatewayServer(
       guardrails,
       deviceKey: resolveClientAddress(request),
       closeConnection() {
-        socket.close(4001, "session replaced");
+        socket.close(4001, "session ended by gateway");
       },
       send(serialized) {
         if (socket.readyState === WebSocket.OPEN) {
@@ -366,8 +382,9 @@ export async function createGatewayServer(
       connection.handleMessage(raw.toString("utf8"), false);
     });
 
+    openConnections.add(connection);
     socket.on("close", () => {
-      void connection.close();
+      void connection.close().finally(() => openConnections.delete(connection));
     });
   });
 
@@ -387,6 +404,8 @@ export async function createGatewayServer(
       for (const client of wss.clients) {
         client.terminate();
       }
+      // Let every connection finish writing its turns and mark its session completed
+      await Promise.allSettled([...openConnections].map((c) => c.close()));
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve, reject) =>
         httpServer.close((err) => (err ? reject(err) : resolve())),
@@ -504,9 +523,15 @@ function parseSessionPreferences(
 }
 
 function resolveClientAddress(request: IncomingMessage): string {
-  // Behind the Fly.io proxy the socket address is the proxy, not the device
+  // Behind the Fly.io proxy the socket address is the proxy, not the device. The header is
+  // only trusted when actually running on Fly, where the proxy sets it; elsewhere a client
+  // could forge it to dodge the anonymous rate limit.
   const flyClientIp = request.headers["fly-client-ip"];
-  if (typeof flyClientIp === "string" && flyClientIp.length > 0) {
+  if (
+    process.env.FLY_APP_NAME &&
+    typeof flyClientIp === "string" &&
+    flyClientIp.length > 0
+  ) {
     return flyClientIp;
   }
   return request.socket.remoteAddress ?? "unknown-device";

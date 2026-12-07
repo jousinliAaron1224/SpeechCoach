@@ -30,11 +30,11 @@ export function createSessionRecorder(
   const { store, user, isChineseRescueEnabled, now = () => Date.now(), onError } = options;
 
   let sessionIdPromise: Promise<string> | null = null;
+  /** When the user's first utterance of this session was transcribed. */
   let sessionStartedAt: number | null = null;
   let turnCount = 0;
   let estimatedTtsChars = 0;
   let writeQueue: Promise<void> = Promise.resolve();
-  const userTextByTurn = new Map<string, string>();
   const audioByTurn = new Map<string, { chunks: Uint8Array[]; sampleRateHz: number }>();
 
   const telemetry = (): SessionTelemetry => ({
@@ -48,7 +48,6 @@ export function createSessionRecorder(
 
   const ensureSession = (): Promise<string> => {
     if (sessionIdPromise === null) {
-      sessionStartedAt = now();
       sessionIdPromise = store.startSession({
         userId: user.userId,
         chineseRescueEnabled: isChineseRescueEnabled(),
@@ -78,7 +77,6 @@ export function createSessionRecorder(
   };
 
   const forgetTurn = (turnId: string) => {
-    userTextByTurn.delete(turnId);
     audioByTurn.delete(turnId);
   };
 
@@ -86,7 +84,7 @@ export function createSessionRecorder(
     observe(event) {
       switch (event.type) {
         case "transcript.final": {
-          userTextByTurn.set(event.turnId, event.text);
+          sessionStartedAt ??= now() - event.sttFinalizeMs;
           break;
         }
         case "assistant.audio.chunk": {

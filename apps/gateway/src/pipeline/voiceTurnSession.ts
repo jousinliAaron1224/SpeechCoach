@@ -288,6 +288,7 @@ export function createVoiceTurnSession(
           userText,
           suggestions,
         });
+        notifySoftLimitIfReached();
         return;
       }
 

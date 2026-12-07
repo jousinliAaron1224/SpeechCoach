@@ -60,13 +60,14 @@ export default function App() {
       createAccountController({
         client: createSupabaseAuthClient(),
         onUserSwitched() {
-          // A different user signed in or out: load their preferences and reconnect as them
+          // A different user signed in or out: start clean so nothing from the previous
+          // account stays on screen or keeps being recorded, then reconnect as them.
           void (async () => {
             const stored = await account.loadPreferences();
             const active = controllerRef.current;
             if (!active) return;
-            if (stored) active.applyStoredPreferences(stored);
-            active.connect();
+            active.applyStoredPreferences({ voiceId: null, ...stored });
+            active.startFreshConversation();
           })();
         },
       }),
@@ -302,7 +303,6 @@ export function ConversationScreen({
               accessibilityRole="button"
               disabled={
                 !state.canReplayLastReply ||
-                state.connectionStatus !== "connected" ||
                 (state.phase !== "idle" && state.phase !== "playing")
               }
               onPress={() => controller.replayLastReply()}
@@ -749,6 +749,7 @@ const styles = StyleSheet.create({
   },
   settingsButtonText: {
     fontSize: 13,
+    lineHeight: 20,
     fontWeight: "600",
     color: "#1E4D42",
   },
@@ -769,6 +770,7 @@ const styles = StyleSheet.create({
   },
   playbackChipText: {
     fontSize: 13,
+    lineHeight: 20,
     fontWeight: "600",
     color: "#1A2421",
     fontVariant: ["tabular-nums"],

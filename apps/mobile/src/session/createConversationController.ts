@@ -125,6 +125,8 @@ export interface ConversationController {
   applyStoredPreferences(preferences: Partial<ConversationPreferences>): void;
   /** Plays the latest AI reply again from the audio already received (no new synthesis). */
   replayLastReply(): void;
+  /** Clears the conversation on screen and reconnects, e.g. after switching accounts. */
+  startFreshConversation(): void;
   dispose(): Promise<void>;
 }
 
@@ -179,7 +181,10 @@ export function createConversationController(
     serverCompleted: boolean;
     playbackPending: boolean;
   } | null = null;
+  /** Audio of the reply still arriving; becomes replayable once its turn completes. */
+  let incomingReplyAudio: CachedReplyAudio | null = null;
   let lastReplyAudio: CachedReplyAudio | null = null;
+  let activeConnectionId: object | null = null;
   let replayCounter = 0;
   let activeReplayId: string | null = null;
   const measuredTurns = new Set<string>();
@@ -398,16 +403,13 @@ export function createConversationController(
       }
       case "assistant.audio.chunk": {
         playbackActiveTurnId = event.turnId;
-        if (lastReplyAudio?.turnId !== event.turnId) {
-          lastReplyAudio = { turnId: event.turnId, chunks: [] };
+        if (incomingReplyAudio?.turnId !== event.turnId) {
+          incomingReplyAudio = { turnId: event.turnId, chunks: [] };
         }
-        lastReplyAudio.chunks.push({
+        incomingReplyAudio.chunks.push({
           pcmBase64: event.pcmBase64,
           sampleRateHz: event.sampleRateHz,
         });
-        if (!core.canReplayLastReply) {
-          updateCore({ canReplayLastReply: true });
-        }
         player.enqueueChunk({
           turnId: event.turnId,
           pcmBase64: event.pcmBase64,
@@ -446,6 +448,14 @@ export function createConversationController(
       }
       case "turn.completed": {
         serverCompletedTurnId = event.turnId;
+        if (incomingReplyAudio?.turnId === event.turnId) {
+          // Only a reply that finished cleanly replaces the replayable one
+          lastReplyAudio = incomingReplyAudio;
+          incomingReplyAudio = null;
+          if (!core.canReplayLastReply) {
+            updateCore({ canReplayLastReply: true });
+          }
+        }
         upsertMessage({
           id: `${event.turnId}:assistant`,
           turnId: event.turnId,
@@ -519,6 +529,7 @@ export function createConversationController(
       case "turn.error": {
         player.stopAll();
         activeReplayId = null;
+        incomingReplyAudio = null;
         clearAuditionIndicator();
         activeTurnId = null;
         playbackActiveTurnId = null;
@@ -536,11 +547,16 @@ export function createConversationController(
   return {
     connect() {
       socket?.close();
+      // Each connection gets its own identity so a late event from a replaced socket
+      // (for example its close) cannot disturb the new one.
+      const connectionId = {};
+      activeConnectionId = connectionId;
+      const isCurrent = () => activeConnectionId === connectionId;
       updateCore({ connectionStatus: "connecting", bannerMessage: null });
       socket = transport.connect({
         onOpen() {
           const openedSocket = socket;
-          if (!openedSocket) return;
+          if (!openedSocket || !isCurrent()) return;
           if (!getAccessToken) {
             sendSessionStart(openedSocket, null);
             return;
@@ -549,15 +565,19 @@ export function createConversationController(
             .catch(() => null)
             .then((accessToken) => {
               // A newer connect() may have replaced this socket while we waited
-              if (socket === openedSocket) {
+              if (isCurrent() && socket === openedSocket) {
                 sendSessionStart(openedSocket, accessToken);
               }
             });
         },
-        onEvent: handleGatewayEvent,
+        onEvent(event) {
+          if (isCurrent()) handleGatewayEvent(event);
+        },
         onClose() {
+          if (!isCurrent()) return;
           activeTurnId = null;
-          activeReplayId = null;
+          incomingReplyAudio = null;
+          stopReplay();
           stopAudition();
           updateCore({
             connectionStatus: "disconnected",
@@ -638,9 +658,7 @@ export function createConversationController(
           ? { chineseRescueEnabled: next.chineseRescueEnabled }
           : {}),
         ...(next.ttsSpeed !== core.ttsSpeed ? { ttsSpeed: next.ttsSpeed } : {}),
-        ...(next.voiceId !== null && next.voiceId !== core.voiceId
-          ? { voiceId: next.voiceId }
-          : {}),
+        ...(next.voiceId !== core.voiceId ? { voiceId: next.voiceId } : {}),
       };
       if (Object.keys(changed).length === 0) return;
       if (changed.chineseRescueEnabled === false) {
@@ -650,7 +668,15 @@ export function createConversationController(
         ...changed,
         rescue: next.chineseRescueEnabled ? core.rescue : null,
       });
-      sendPreferenceUpdate(changed);
+      // "Back to the default voice" (null) takes effect with the next session start
+      const { voiceId: changedVoiceId, ...otherChanges } = changed;
+      const update = {
+        ...otherChanges,
+        ...(typeof changedVoiceId === "string" ? { voiceId: changedVoiceId } : {}),
+      };
+      if (Object.keys(update).length > 0) {
+        sendPreferenceUpdate(update);
+      }
     },
 
     replayLastReply() {
@@ -663,8 +689,7 @@ export function createConversationController(
       if (
         !cached ||
         cached.chunks.length === 0 ||
-        core.phase !== "idle" ||
-        core.connectionStatus !== "connected"
+        core.phase !== "idle"
       ) {
         return;
       }
@@ -719,6 +744,24 @@ export function createConversationController(
       if (!core.rescue) return;
       stopAudition();
       updateCore({ rescue: null });
+    },
+
+    startFreshConversation() {
+      stopReplay();
+      stopAudition();
+      player.stopAll();
+      incomingReplyAudio = null;
+      lastReplyAudio = null;
+      activeTurnId = null;
+      updateCore({
+        messages: [],
+        rescue: null,
+        liveUserTranscript: "",
+        lastTtfaMs: null,
+        canReplayLastReply: false,
+        phase: "idle",
+      });
+      this.connect();
     },
 
     async dispose() {

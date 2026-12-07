@@ -97,6 +97,50 @@ describe("Voice Turn Pipeline Seam: per-session soft limit", () => {
     expect(h.softLimitEvents()).toHaveLength(1);
   });
 
+  it("also checks the time limit after a rescue turn, which does not count as a turn", async () => {
+    let clockMs = 0;
+    const events: GatewayToClientEvent[] = [];
+    const session = createVoiceTurnSession({
+      providers: {
+        stt: {
+          async openStream() {
+            return {
+              sendAudio() {},
+              async finalize() {
+                return "這個怎麼說";
+              },
+              close() {},
+            };
+          },
+        },
+        llm: {
+          async *streamReply() {
+            yield "Let me rephrase. ||| 讓我換個說法\nGive me a second. ||| 等我一下";
+          },
+        },
+        tts: {
+          async *synthesizeStream() {
+            yield { pcmBytes: new Uint8Array([1, 2]), sampleRateHz: 24_000 };
+          },
+        },
+      },
+      onEvent: (event) => events.push(event),
+      now: () => clockMs,
+      chineseRescueEnabled: true,
+      softLimit: { maxTurns: 1, maxDurationMs: 60_000 },
+    });
+
+    await session.startTurn({ turnId: "turn-1", sampleRateHz: 16_000 });
+    await session.stopTurn({ turnId: "turn-1" });
+    // A rescue turn alone never reaches the turn limit
+    expect(events.some((e) => e.type === "session.soft_limit")).toBe(false);
+
+    clockMs = 61_000;
+    await session.startTurn({ turnId: "turn-2", sampleRateHz: 16_000 });
+    await session.stopTurn({ turnId: "turn-2" });
+    expect(events.at(-1)).toMatchObject({ type: "session.soft_limit", reason: "duration" });
+  });
+
   it("uses a calm, non-judgemental message and honours custom limits", async () => {
     const h = createHarness({ maxTurns: 2, maxDurationMs: 60_000 });
     await h.runTurn();

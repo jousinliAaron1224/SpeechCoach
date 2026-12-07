@@ -28,6 +28,8 @@ export interface AccountController {
   /** Step 3: set the password used to sign in on other devices. */
   finishUpgradeWithPassword(password: string): Promise<void>;
   cancelUpgrade(): void;
+  /** Sets or replaces the password of a signed-in (non-anonymous) account. */
+  changePassword(password: string): Promise<void>;
   signInWithPassword(email: string, password: string): Promise<void>;
   /** Signs out and immediately continues as a fresh anonymous trial. */
   signOut(): Promise<void>;
@@ -38,8 +40,11 @@ export interface AccountController {
 export interface CreateAccountControllerOptions {
   /** null when the app has no auth backend configured (local mock mode). */
   client: AuthClient | null;
-  /** Fired when a different user becomes active, so the conversation can reconnect. */
-  onUserSwitched?: (user: AuthUser) => void;
+  /**
+   * Fired when a different user becomes active (or nobody is, after a failed re-entry),
+   * so the conversation can stop recording into the previous account and reconnect.
+   */
+  onUserSwitched?: (user: AuthUser | null) => void;
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -186,6 +191,18 @@ export function createAccountController(
       update({ upgradeStep: "idle", pendingEmail: null, notice: null });
     },
 
+    async changePassword(password) {
+      if (!core.user || core.user.isAnonymous) return;
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        update({ notice: `密碼至少需要 ${MIN_PASSWORD_LENGTH} 個字元。` });
+        return;
+      }
+      await run("密碼設定失敗，請再試一次。", async () => {
+        await client!.setPassword(password);
+        update({ upgradeStep: "idle", pendingEmail: null, notice: "密碼已更新。" });
+      });
+    },
+
     async signInWithPassword(email, password) {
       const trimmed = email.trim();
       if (!EMAIL_PATTERN.test(trimmed) || password.length === 0) {
@@ -202,8 +219,22 @@ export function createAccountController(
     async signOut() {
       await run("登出失敗，請再試一次。", async () => {
         await client!.signOut();
-        const user = await client!.signInAnonymously();
-        update({ upgradeStep: "idle", pendingEmail: null, notice: "已登出。" });
+        update({ upgradeStep: "idle", pendingEmail: null });
+        let user: AuthUser;
+        try {
+          user = await client!.signInAnonymously();
+        } catch {
+          // Signed out, but the trial could not restart: make sure nothing keeps
+          // running under the previous account.
+          update({
+            user: null,
+            status: "unavailable",
+            notice: "已登出。目前無法開始新的試用，請稍後重新開啟 App。",
+          });
+          onUserSwitched?.(null);
+          return;
+        }
+        update({ notice: "已登出。" });
         switchUser(user);
       });
     },
@@ -230,7 +261,7 @@ export function createAccountController(
   function derive(state: Core): AccountViewState {
     const accountLabel =
       state.status === "unavailable"
-        ? "未連接帳號服務"
+        ? "離線使用中"
         : state.status === "loading" || !state.user
           ? "準備中…"
           : state.user.isAnonymous
