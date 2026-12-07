@@ -20,11 +20,11 @@ export interface ChatBubbleMessage {
 
 export interface ConversationViewState {
   connectionStatus: ConnectionStatus;
-  region: string | null;
-  providerMode: "live" | "mock" | null;
+  connectionLabel: string;
   phase: ConversationPhase;
   gestureMode: RecordingGestureMode;
-  activeTurnId: string | null;
+  micLabel: string;
+  micHint: string;
   liveUserTranscript: string;
   messages: readonly ChatBubbleMessage[];
   lastTtfaMs: number | null;
@@ -85,6 +85,17 @@ export interface ConversationController {
   dispose(): Promise<void>;
 }
 
+interface InternalCoreState {
+  connectionStatus: ConnectionStatus;
+  providerMode: "live" | "mock" | null;
+  phase: ConversationPhase;
+  gestureMode: RecordingGestureMode;
+  liveUserTranscript: string;
+  messages: readonly ChatBubbleMessage[];
+  lastTtfaMs: number | null;
+  bannerMessage: string | null;
+}
+
 export function createConversationController(
   options: CreateConversationControllerOptions,
 ): ConversationController {
@@ -98,6 +109,7 @@ export function createConversationController(
 
   let socket: GatewaySocketHandle | null = null;
   let turnCounter = 0;
+  let activeTurnId: string | null = null;
   let speechStoppedAtMs: number | null = null;
   let serverCompletedTurnId: string | null = null;
   let playbackActiveTurnId: string | null = null;
@@ -105,52 +117,52 @@ export function createConversationController(
   const measuredTurns = new Set<string>();
   const turnTtfaByTurnId = new Map<string, number>();
 
-  let state: ConversationViewState = {
+  let core: InternalCoreState = {
     connectionStatus: "disconnected",
-    region: null,
     providerMode: null,
     phase: "idle",
     gestureMode: "hold",
-    activeTurnId: null,
     liveUserTranscript: "",
     messages: [],
     lastTtfaMs: null,
     bannerMessage: null,
   };
 
+  let viewSnapshot: ConversationViewState = deriveViewState(core);
   const listeners = new Set<() => void>();
 
-  const setState = (patch: Partial<ConversationViewState>) => {
-    state = { ...state, ...patch };
+  const updateCore = (patch: Partial<InternalCoreState>) => {
+    core = { ...core, ...patch };
+    viewSnapshot = deriveViewState(core);
     for (const listener of listeners) {
       listener();
     }
   };
 
   const upsertMessage = (updated: ChatBubbleMessage) => {
-    const existingIdx = state.messages.findIndex((m) => m.id === updated.id);
+    const existingIdx = core.messages.findIndex((m) => m.id === updated.id);
     if (existingIdx === -1) {
-      setState({ messages: [...state.messages, updated] });
+      updateCore({ messages: [...core.messages, updated] });
       return;
     }
-    const next = [...state.messages];
+    const next = [...core.messages];
     next[existingIdx] = { ...next[existingIdx]!, ...updated };
-    setState({ messages: next });
+    updateCore({ messages: next });
   };
 
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
-    if (state.connectionStatus !== "connected" || state.phase !== "idle") {
+    if (core.connectionStatus !== "connected" || core.phase !== "idle") {
       return;
     }
     turnCounter += 1;
     const turnId = `turn-${turnCounter}`;
+    activeTurnId = turnId;
     speechStoppedAtMs = null;
     serverCompletedTurnId = null;
     playbackActiveTurnId = null;
 
-    setState({
+    updateCore({
       phase: "recording",
-      activeTurnId: turnId,
       liveUserTranscript: "",
       bannerMessage: null,
     });
@@ -160,11 +172,10 @@ export function createConversationController(
       turnId,
       mode,
       sampleRateHz: recorder.sampleRateHz,
-      clientStartedAtMs: Math.round(now()),
     });
 
     const startTask = recorder.start((pcmBase64) => {
-      if (state.phase !== "recording" || state.activeTurnId !== turnId) return;
+      if (core.phase !== "recording" || activeTurnId !== turnId) return;
       socket?.send({
         type: "turn.audio",
         turnId,
@@ -177,9 +188,11 @@ export function createConversationController(
       await startTask;
     } catch (err) {
       socket?.send({ type: "turn.cancel", turnId });
-      setState({
+      if (activeTurnId === turnId) {
+        activeTurnId = null;
+      }
+      updateCore({
         phase: "idle",
-        activeTurnId: null,
         bannerMessage:
           err instanceof Error ? err.message : "無法啟用麥克風，請檢查權限設定。",
       });
@@ -191,11 +204,11 @@ export function createConversationController(
   };
 
   const commitRecordingTurn = async () => {
-    if (state.phase !== "recording" || !state.activeTurnId) {
+    if (core.phase !== "recording" || !activeTurnId) {
       return;
     }
-    const turnId = state.activeTurnId;
-    setState({
+    const turnId = activeTurnId;
+    updateCore({
       phase: "processing",
     });
 
@@ -203,33 +216,30 @@ export function createConversationController(
       await pendingRecorderStart.catch(() => {});
     }
     await recorder.stop();
-    const stoppedAt = now();
-    speechStoppedAtMs = stoppedAt;
+    speechStoppedAtMs = now();
 
     socket?.send({
       type: "turn.stop",
       turnId,
-      clientStoppedAtMs: Math.round(stoppedAt),
     });
   };
 
   const handleGatewayEvent = (event: GatewayToClientEvent) => {
     switch (event.type) {
       case "session.ready": {
-        setState({
+        updateCore({
           connectionStatus: "connected",
-          region: event.region,
           providerMode: event.providerMode,
         });
         break;
       }
       case "transcript.interim": {
-        if (event.turnId !== state.activeTurnId) return;
-        setState({ liveUserTranscript: event.text });
+        if (event.turnId !== activeTurnId) return;
+        updateCore({ liveUserTranscript: event.text });
         break;
       }
       case "transcript.final": {
-        setState({ liveUserTranscript: "" });
+        updateCore({ liveUserTranscript: "" });
         upsertMessage({
           id: `${event.turnId}:user`,
           turnId: event.turnId,
@@ -261,11 +271,11 @@ export function createConversationController(
               measuredTurns.add(event.turnId);
               const ttfaMs = Math.max(0, Math.round(now() - speechStoppedAtMs));
               turnTtfaByTurnId.set(event.turnId, ttfaMs);
-              setState({
+              updateCore({
                 phase: "playing",
                 lastTtfaMs: ttfaMs,
               });
-              const existingAssistant = state.messages.find(
+              const existingAssistant = core.messages.find(
                 (m) => m.id === `${event.turnId}:assistant`,
               );
               if (existingAssistant) {
@@ -273,7 +283,7 @@ export function createConversationController(
               }
               onTurnTtfaMeasured?.({ turnId: event.turnId, ttfaMs });
             } else {
-              setState({ phase: "playing" });
+              updateCore({ phase: "playing" });
             }
           },
           onDrained(drainedTurnId) {
@@ -281,10 +291,8 @@ export function createConversationController(
               playbackActiveTurnId = null;
             }
             if (serverCompletedTurnId === drainedTurnId) {
-              setState({
-                phase: "idle",
-                activeTurnId: null,
-              });
+              activeTurnId = null;
+              updateCore({ phase: "idle" });
             }
           },
         });
@@ -302,20 +310,18 @@ export function createConversationController(
           gatewayMetrics: event.metrics,
         });
         if (playbackActiveTurnId !== event.turnId) {
-          setState({
-            phase: "idle",
-            activeTurnId: null,
-          });
+          activeTurnId = null;
+          updateCore({ phase: "idle" });
         }
         break;
       }
       case "turn.error": {
         player.stopAll();
+        activeTurnId = null;
         playbackActiveTurnId = null;
         serverCompletedTurnId = null;
-        setState({
+        updateCore({
           phase: "idle",
-          activeTurnId: null,
           liveUserTranscript: "",
           bannerMessage: event.message,
         });
@@ -327,24 +333,24 @@ export function createConversationController(
   return {
     connect() {
       socket?.close();
-      setState({ connectionStatus: "connecting", bannerMessage: null });
+      updateCore({ connectionStatus: "connecting", bannerMessage: null });
       socket = transport.connect({
         onOpen() {
           socket?.send({ type: "session.start" });
         },
         onEvent: handleGatewayEvent,
         onClose() {
-          setState({
+          activeTurnId = null;
+          updateCore({
             connectionStatus: "disconnected",
             phase: "idle",
-            activeTurnId: null,
           });
         },
       });
     },
 
     getState() {
-      return state;
+      return viewSnapshot;
     },
 
     subscribe(listener) {
@@ -355,25 +361,25 @@ export function createConversationController(
     },
 
     setGestureMode(mode) {
-      if (state.phase !== "idle") return;
-      setState({ gestureMode: mode });
+      if (core.phase !== "idle") return;
+      updateCore({ gestureMode: mode });
     },
 
     async onMicPressIn() {
-      if (state.gestureMode !== "hold") return;
+      if (core.gestureMode !== "hold") return;
       await beginRecordingTurn("hold");
     },
 
     async onMicPressOut() {
-      if (state.gestureMode !== "hold") return;
+      if (core.gestureMode !== "hold") return;
       await commitRecordingTurn();
     },
 
     async onMicTap() {
-      if (state.gestureMode !== "tap") return;
-      if (state.phase === "idle") {
+      if (core.gestureMode !== "tap") return;
+      if (core.phase === "idle") {
         await beginRecordingTurn("tap");
-      } else if (state.phase === "recording") {
+      } else if (core.phase === "recording") {
         await commitRecordingTurn();
       }
     },
@@ -388,4 +394,58 @@ export function createConversationController(
       socket = null;
     },
   };
+}
+
+function deriveViewState(core: InternalCoreState): ConversationViewState {
+  const micCopy = resolveMicCopy(core.phase, core.gestureMode);
+  const connectionLabel =
+    core.connectionStatus === "connected"
+      ? `已連線${core.providerMode === "mock" ? "（本機模擬）" : ""}`
+      : core.connectionStatus === "connecting"
+        ? "連線中…"
+        : "離線・點此重連";
+
+  return {
+    connectionStatus: core.connectionStatus,
+    connectionLabel,
+    phase: core.phase,
+    gestureMode: core.gestureMode,
+    micLabel: micCopy.label,
+    micHint: micCopy.hint,
+    liveUserTranscript: core.liveUserTranscript,
+    messages: core.messages,
+    lastTtfaMs: core.lastTtfaMs,
+    bannerMessage: core.bannerMessage,
+  };
+}
+
+function resolveMicCopy(
+  phase: ConversationPhase,
+  mode: RecordingGestureMode,
+): { label: string; hint: string } {
+  switch (phase) {
+    case "recording":
+      return {
+        label: mode === "hold" ? "放開結束發言" : "點擊結束發言",
+        hint: "慢慢思考沒關係，停頓不會自動切斷",
+      };
+    case "processing":
+      return {
+        label: "正在理解並生成回應…",
+        hint: "句級切分極低延遲串流處理中",
+      };
+    case "playing":
+      return {
+        label: "AI 夥伴回應播報中…",
+        hint: "播放完畢即可接續下一輪對話",
+      };
+    case "idle":
+      return {
+        label: mode === "hold" ? "按住開始說英文" : "點擊開始說英文",
+        hint:
+          mode === "hold"
+            ? "按住麥克風說話，講完再鬆手"
+            : "點一下開始錄音，講完再點一下送出",
+      };
+  }
 }

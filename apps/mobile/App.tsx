@@ -1,4 +1,3 @@
-import { useAudioRecorder } from "@siteed/expo-audio-studio";
 import { StatusBar } from "expo-status-bar";
 import React, {
   useEffect,
@@ -7,6 +6,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
+  NativeModules,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -14,41 +14,40 @@ import {
   Text,
   View,
 } from "react-native";
-import { createStudioStreamingRecorder } from "./src/audio/pcmAudioRecorder";
+import { createNativeStreamingRecorder } from "./src/audio/pcmAudioRecorder";
 import { createStreamingAudioPlayer } from "./src/audio/streamingAudioPlayer";
 import {
   type ChatBubbleMessage,
-  type ConversationPhase,
+  type ConversationController,
   createConversationController,
 } from "./src/session/createConversationController";
-import { createWebSocketGatewayTransport } from "./src/transport/wsGatewayTransport";
+import {
+  createWebSocketGatewayTransport,
+  resolveGatewayWsUrl,
+} from "./src/transport/wsGatewayTransport";
 
 export default function App() {
-  const studioRecorder = useAudioRecorder();
-  const studioRecorderRef = useRef(studioRecorder);
-  studioRecorderRef.current = studioRecorder;
+  const controller = useMemo(() => {
+    const scriptUrl = (
+      NativeModules as { SourceCode?: { scriptURL?: string } }
+    )?.SourceCode?.scriptURL;
 
-  const scrollViewRef = useRef<ScrollView | null>(null);
-
-  const controller = useMemo(
-    () =>
-      createConversationController({
-        transport: createWebSocketGatewayTransport(),
-        recorder: createStudioStreamingRecorder(() => studioRecorderRef.current),
-        player: createStreamingAudioPlayer(),
-        onTurnTtfaMeasured({ turnId, ttfaMs }) {
-          console.info(
-            JSON.stringify({
-              event: "turn.ttfa",
-              turnId,
-              ttfaMs,
-              underOneSecond: ttfaMs < 1_000,
-            }),
-          );
-        },
-      }),
-    [],
-  );
+    return createConversationController({
+      transport: createWebSocketGatewayTransport(resolveGatewayWsUrl(scriptUrl)),
+      recorder: createNativeStreamingRecorder(),
+      player: createStreamingAudioPlayer(),
+      onTurnTtfaMeasured({ turnId, ttfaMs }) {
+        console.info(
+          JSON.stringify({
+            event: "turn.ttfa",
+            turnId,
+            ttfaMs,
+            underOneSecond: ttfaMs < 1_000,
+          }),
+        );
+      },
+    });
+  }, []);
 
   useEffect(() => {
     controller.connect();
@@ -56,6 +55,16 @@ export default function App() {
       void controller.dispose();
     };
   }, [controller]);
+
+  return <ConversationScreen controller={controller} />;
+}
+
+export function ConversationScreen({
+  controller,
+}: {
+  controller: ConversationController;
+}) {
+  const scrollViewRef = useRef<ScrollView | null>(null);
 
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -76,7 +85,6 @@ export default function App() {
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <View style={styles.container}>
-        {/* Top Header & TTFA Telemetry Strip */}
         <View style={styles.header}>
           <View>
             <Text style={styles.brandTitle}>SpeechCoach</Text>
@@ -120,18 +128,11 @@ export default function App() {
                     : styles.dotOffline,
                 ]}
               />
-              <Text style={styles.connectionText}>
-                {state.connectionStatus === "connected"
-                  ? `已連線${state.providerMode === "mock" ? "（本機模擬）" : ""}`
-                  : state.connectionStatus === "connecting"
-                    ? "連線中…"
-                    : "離線・點此重連"}
-              </Text>
+              <Text style={styles.connectionText}>{state.connectionLabel}</Text>
             </Pressable>
           </View>
         </View>
 
-        {/* Conversation Stream */}
         <ScrollView
           ref={scrollViewRef}
           style={styles.chatScroll}
@@ -164,14 +165,12 @@ export default function App() {
           ) : null}
         </ScrollView>
 
-        {/* Recoverable Notice Banner */}
         {state.bannerMessage ? (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>{state.bannerMessage}</Text>
           </View>
         ) : null}
 
-        {/* Dual-Gesture Recording Dock */}
         <View style={styles.dock}>
           <View style={styles.modeSwitch}>
             <Pressable
@@ -229,12 +228,8 @@ export default function App() {
               pressed && state.gestureMode === "hold" && styles.micButtonPressed,
             ]}
           >
-            <Text style={styles.micButtonLabel}>
-              {resolveMicLabel(state.phase, state.gestureMode)}
-            </Text>
-            <Text style={styles.micButtonHint}>
-              {resolveMicSubHint(state.phase, state.gestureMode)}
-            </Text>
+            <Text style={styles.micButtonLabel}>{state.micLabel}</Text>
+            <Text style={styles.micButtonHint}>{state.micHint}</Text>
           </Pressable>
         </View>
       </View>
@@ -278,40 +273,6 @@ function MessageBubble({ message }: { message: ChatBubbleMessage }) {
       ) : null}
     </View>
   );
-}
-
-function resolveMicLabel(
-  phase: ConversationPhase,
-  mode: "hold" | "tap",
-): string {
-  switch (phase) {
-    case "recording":
-      return mode === "hold" ? "放開結束發言" : "點擊結束發言";
-    case "processing":
-      return "正在理解並生成回應…";
-    case "playing":
-      return "AI 夥伴回應播報中…";
-    case "idle":
-      return mode === "hold" ? "按住開始說英文" : "點擊開始說英文";
-  }
-}
-
-function resolveMicSubHint(
-  phase: ConversationPhase,
-  mode: "hold" | "tap",
-): string {
-  switch (phase) {
-    case "recording":
-      return "慢慢思考沒關係，停頓不會自動切斷";
-    case "processing":
-      return "句級切分極低延遲串流處理中";
-    case "playing":
-      return "播放完畢即可接續下一輪對話";
-    case "idle":
-      return mode === "hold"
-        ? "按住麥克風說話，講完再鬆手"
-        : "點一下開始錄音，講完再點一下送出";
-  }
 }
 
 const styles = StyleSheet.create({

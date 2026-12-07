@@ -14,7 +14,7 @@ async function main() {
     region,
     providerMode,
     providers,
-    voiceId,
+    voice: { voiceId },
   });
 
   console.log(

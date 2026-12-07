@@ -3,24 +3,35 @@ import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
 } from "expo-audio";
-import type {
-  AudioDataEvent,
-  UseAudioRecorderState,
-} from "@siteed/expo-audio-studio";
-import type { StreamingAudioRecorder } from "../session/createConversationController.js";
+import {
+  type EventSubscription,
+  LegacyEventEmitter,
+  requireOptionalNativeModule,
+} from "expo-modules-core";
+import type { StreamingAudioRecorder } from "../session/createConversationController";
 
 const TARGET_SAMPLE_RATE_HZ = 16_000 as const;
 
-export function createStudioStreamingRecorder(
-  getStudioRecorder: () => UseAudioRecorderState,
-): StreamingAudioRecorder {
-  let fallbackTimer: ReturnType<typeof setInterval> | null = null;
-  let usingNativeStream = false;
+interface NativeAudioDataEvent {
+  encoded?: string;
+}
 
-  const stopFallbackTimer = () => {
-    if (fallbackTimer !== null) {
-      clearInterval(fallbackTimer);
-      fallbackTimer = null;
+interface NativeExpoAudioStreamModule {
+  startObserving?: () => void;
+  stopObserving?: () => void;
+  startRecording(options: Record<string, unknown>): Promise<unknown>;
+  stopRecording(): Promise<unknown>;
+}
+
+export function createNativeStreamingRecorder(): StreamingAudioRecorder {
+  let subscription: EventSubscription | null = null;
+  let expoGoFallbackTimer: ReturnType<typeof setInterval> | null = null;
+  let activeNativeModule: NativeExpoAudioStreamModule | null = null;
+
+  const clearFallbackTimer = () => {
+    if (expoGoFallbackTimer !== null) {
+      clearInterval(expoGoFallbackTimer);
+      expoGoFallbackTimer = null;
     }
   };
 
@@ -28,9 +39,7 @@ export function createStudioStreamingRecorder(
     sampleRateHz: TARGET_SAMPLE_RATE_HZ,
 
     async start(onChunk) {
-      const permission = await requestRecordingPermissionsAsync().catch(() => ({
-        granted: true,
-      }));
+      const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
         throw new Error("需要麥克風權限才能開始口說練習。");
       }
@@ -38,11 +47,34 @@ export function createStudioStreamingRecorder(
       await setAudioModeAsync({
         allowsRecording: true,
         playsInSilentMode: true,
-      }).catch(() => {});
+      });
+
+      const nativeModule =
+        requireOptionalNativeModule<NativeExpoAudioStreamModule>("ExpoAudioStream");
+
+      if (!nativeModule) {
+        // Standard Expo Go runtime lacks custom native modules; emit steady frames for local mock preview
+        clearFallbackTimer();
+        const silentFrameBase64 = bytesToBase64(new Uint8Array(3200));
+        expoGoFallbackTimer = setInterval(() => {
+          onChunk(silentFrameBase64);
+        }, 120);
+        return;
+      }
+
+      const emitter = new LegacyEventEmitter(nativeModule);
+      subscription?.remove();
+      subscription = emitter.addListener(
+        "AudioData",
+        (event: NativeAudioDataEvent) => {
+          if (typeof event.encoded === "string" && event.encoded.length > 0) {
+            onChunk(event.encoded);
+          }
+        },
+      );
 
       try {
-        const studio = getStudioRecorder();
-        await studio.startRecording({
+        await nativeModule.startRecording({
           sampleRate: TARGET_SAMPLE_RATE_HZ,
           channels: 1,
           encoding: "pcm_16bit",
@@ -50,53 +82,30 @@ export function createStudioStreamingRecorder(
           output: {
             primary: { enabled: false },
           },
-          onAudioStream: async (event: AudioDataEvent) => {
-            if (typeof event.data === "string") {
-              if (event.data.length > 0) {
-                onChunk(event.data);
-              }
-              return;
-            }
-            if (event.data instanceof Float32Array && event.data.length > 0) {
-              onChunk(float32ToPcm16Base64(event.data));
-            }
-          },
         });
-        usingNativeStream = true;
+        activeNativeModule = nativeModule;
       } catch {
-        // Graceful fallback when running inside standard Expo Go without custom native audio studio binary
-        usingNativeStream = false;
-        stopFallbackTimer();
-        const silentFrameBase64 = bytesToBase64(new Uint8Array(3200));
-        fallbackTimer = setInterval(() => {
-          onChunk(silentFrameBase64);
-        }, 120);
+        subscription.remove();
+        subscription = null;
+        throw new Error("無法啟用麥克風錄音串流，請確認裝置音訊設定後再試一次。");
       }
     },
 
     async stop() {
-      stopFallbackTimer();
-      if (usingNativeStream) {
-        usingNativeStream = false;
-        await getStudioRecorder()
-          .stopRecording()
-          .catch(() => {});
+      clearFallbackTimer();
+      subscription?.remove();
+      subscription = null;
+
+      if (activeNativeModule) {
+        const mod = activeNativeModule;
+        activeNativeModule = null;
+        await mod.stopRecording().catch(() => {});
       }
+
       await setAudioModeAsync({
         allowsRecording: false,
         playsInSilentMode: true,
       }).catch(() => {});
     },
   };
-}
-
-function float32ToPcm16Base64(samples: Float32Array): string {
-  const buffer = new ArrayBuffer(samples.length * 2);
-  const view = new DataView(buffer);
-  for (let i = 0; i < samples.length; i += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]!));
-    const int16 = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    view.setInt16(i * 2, Math.round(int16), true);
-  }
-  return bytesToBase64(new Uint8Array(buffer));
 }

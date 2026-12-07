@@ -49,7 +49,14 @@ export function createDeepgramNova3SttProvider(
       let latestInterim = "";
       let closed = false;
       let finalizeRequested = false;
-      let resolveFinalize: ((transcript: string) => void) | null = null;
+      let finalizeSent = false;
+      let streamError: Error | null = null;
+      let settleFinalize:
+        | {
+            resolve: (transcript: string) => void;
+            reject: (error: Error) => void;
+          }
+        | null = null;
 
       const buildTranscript = () =>
         [...finalSegments, latestInterim]
@@ -58,10 +65,24 @@ export function createDeepgramNova3SttProvider(
           .join(" ")
           .trim();
 
-      const flushPendingControlIfFinalizing = () => {
-        if (!finalizeRequested || ws.readyState !== WebSocket.OPEN) return;
+      const sendFinalizeControlIfReady = () => {
+        if (!finalizeRequested || finalizeSent || ws.readyState !== WebSocket.OPEN) {
+          return;
+        }
+        finalizeSent = true;
         ws.send(JSON.stringify({ type: "Finalize" }));
-        ws.send(JSON.stringify({ type: "CloseStream" }));
+      };
+
+      const finishFinalize = (error?: Error) => {
+        if (!settleFinalize) return;
+        const pending = settleFinalize;
+        settleFinalize = null;
+        const transcript = buildTranscript();
+        if (error && transcript.length === 0) {
+          pending.reject(error);
+        } else {
+          pending.resolve(transcript);
+        }
       };
 
       ws.on("open", () => {
@@ -69,7 +90,7 @@ export function createDeepgramNova3SttProvider(
           const chunk = pendingChunks.shift()!;
           ws.send(chunk);
         }
-        flushPendingControlIfFinalizing();
+        sendFinalizeControlIfReady();
       });
 
       ws.on("message", (raw) => {
@@ -96,31 +117,28 @@ export function createDeepgramNova3SttProvider(
             options.onInterimTranscript(preview);
           }
 
-          if (payload.from_finalize && resolveFinalize) {
-            const done = resolveFinalize;
-            resolveFinalize = null;
-            done(buildTranscript());
+          if (payload.from_finalize) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "CloseStream" }));
+            }
+            finishFinalize();
           }
         }
       });
 
       ws.on("close", () => {
         closed = true;
-        if (resolveFinalize) {
-          const done = resolveFinalize;
-          resolveFinalize = null;
-          done(buildTranscript());
-        }
+        finishFinalize(streamError ?? undefined);
       });
 
       ws.on("error", (err) => {
-        if (resolveFinalize) {
-          const done = resolveFinalize;
-          resolveFinalize = null;
-          done(buildTranscript());
+        const normalized = err instanceof Error ? err : new Error(String(err));
+        streamError = normalized;
+        if (settleFinalize) {
+          finishFinalize(normalized);
           return;
         }
-        options.onError(err instanceof Error ? err : new Error(String(err)));
+        options.onError(normalized);
       });
 
       return {
@@ -134,24 +152,33 @@ export function createDeepgramNova3SttProvider(
         },
 
         finalize(): Promise<string> {
+          if (streamError && buildTranscript().length === 0) {
+            return Promise.reject(streamError);
+          }
           if (closed) {
             return Promise.resolve(buildTranscript());
           }
           finalizeRequested = true;
-          return new Promise<string>((resolve) => {
+          return new Promise<string>((resolve, reject) => {
             const timer = setTimeout(() => {
-              if (resolveFinalize) {
-                resolveFinalize = null;
-                resolve(buildTranscript());
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "CloseStream" }));
               }
+              finishFinalize(streamError ?? undefined);
             }, finalizeTimeoutMs);
 
-            resolveFinalize = (transcript) => {
-              clearTimeout(timer);
-              resolve(transcript);
+            settleFinalize = {
+              resolve(transcript) {
+                clearTimeout(timer);
+                resolve(transcript);
+              },
+              reject(error) {
+                clearTimeout(timer);
+                reject(error);
+              },
             };
 
-            flushPendingControlIfFinalizing();
+            sendFinalizeControlIfReady();
           });
         },
 

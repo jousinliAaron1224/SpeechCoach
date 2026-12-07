@@ -63,7 +63,6 @@ describe("Voice Turn Pipeline Seam", () => {
     };
 
     const session = createVoiceTurnSession({
-      sessionId: "session-1",
       providers: { stt, llm, tts },
       onEvent: (event) => events.push(event),
       now,
@@ -196,7 +195,6 @@ describe("Voice Turn Pipeline Seam", () => {
     };
 
     const session = createVoiceTurnSession({
-      sessionId: "session-recovery",
       providers: { stt, llm, tts },
       onEvent: (event) => events.push(event),
     });
@@ -210,7 +208,7 @@ describe("Voice Turn Pipeline Seam", () => {
       type: "turn.error",
       turnId: "turn-fail",
       code: "LLM_FAILED",
-      message: "Upstream LLM stream reset",
+      message: "AI 夥伴目前連線較忙，請稍後再試一次。",
       recoverable: true,
     });
     expect(
@@ -264,7 +262,6 @@ describe("Voice Turn Pipeline Seam", () => {
     };
 
     const session = createVoiceTurnSession({
-      sessionId: "session-empty",
       providers: { stt, llm, tts },
       onEvent: (event) => events.push(event),
     });
@@ -375,7 +372,6 @@ describe("Voice Turn Pipeline Seam", () => {
         turnId: "ws-turn-1",
         mode: "tap",
         sampleRateHz: 16_000,
-        clientStartedAtMs: 100,
       });
       send({
         type: "turn.audio",
@@ -395,7 +391,6 @@ describe("Voice Turn Pipeline Seam", () => {
       send({
         type: "turn.stop",
         turnId: "ws-turn-1",
-        clientStoppedAtMs: 900,
       });
 
       const completed = await waitForEvent(

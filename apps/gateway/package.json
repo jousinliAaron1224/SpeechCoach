@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "start": "tsx src/server.ts",
+    "dev": "node --env-file-if-exists=../../.env --env-file-if-exists=.env ../../node_modules/.bin/tsx watch src/server.ts",
+    "start": "node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

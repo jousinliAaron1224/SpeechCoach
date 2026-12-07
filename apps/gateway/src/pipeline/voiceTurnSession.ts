@@ -2,6 +2,7 @@ import type { GatewayToClientEvent, VoiceErrorCode } from "@speechcoach/protocol
 import type {
   ConversationMessage,
   SttStream,
+  VoiceOutputOptions,
   VoiceProviders,
 } from "../providers/types.js";
 import { SentenceChunker } from "./sentenceChunker.js";
@@ -12,14 +13,26 @@ const DEFAULT_COACH_SYSTEM_PROMPT = [
   "Never judge or label the user's English level; keep the conversation flowing naturally.",
 ].join(" ");
 
+const USER_FACING_ERROR_MESSAGES: Record<
+  Extract<VoiceErrorCode, "STT_FAILED" | "LLM_FAILED" | "TTS_FAILED">,
+  string
+> = {
+  STT_FAILED: "語音辨識連線暫時不穩，請再試一次。",
+  LLM_FAILED: "AI 夥伴目前連線較忙，請稍後再試一次。",
+  TTS_FAILED: "語音播放串流暫時中斷，請再試一次。",
+};
+
 export interface CreateVoiceTurnSessionOptions {
-  sessionId: string;
   providers: VoiceProviders;
   onEvent: (event: GatewayToClientEvent) => void;
   systemPrompt?: string;
-  voiceId?: string;
-  speakingRate?: number;
+  voice?: VoiceOutputOptions;
   now?: () => number;
+  onInternalError?: (context: {
+    turnId: string;
+    code: VoiceErrorCode;
+    error: unknown;
+  }) => void;
 }
 
 export interface VoiceTurnSession {
@@ -43,21 +56,39 @@ export function createVoiceTurnSession(
     providers,
     onEvent,
     systemPrompt = DEFAULT_COACH_SYSTEM_PROMPT,
-    voiceId,
-    speakingRate,
+    voice,
     now = () => performance.now(),
+    onInternalError,
   } = options;
 
   const history: ConversationMessage[] = [];
   let activeTurn: ActiveTurnState | null = null;
 
+  const teardownActiveTurn = () => {
+    if (!activeTurn) return;
+    activeTurn.abortController.abort();
+    activeTurn.sttStream.close();
+    activeTurn = null;
+  };
+
+  const emitRecoverableFailure = (
+    turnId: string,
+    code: "STT_FAILED" | "LLM_FAILED" | "TTS_FAILED",
+    error: unknown,
+  ) => {
+    onInternalError?.({ turnId, code, error });
+    onEvent({
+      type: "turn.error",
+      turnId,
+      code,
+      message: USER_FACING_ERROR_MESSAGES[code],
+      recoverable: true,
+    });
+  };
+
   return {
     async startTurn({ turnId, sampleRateHz }) {
-      if (activeTurn) {
-        activeTurn.abortController.abort();
-        activeTurn.sttStream.close();
-        activeTurn = null;
-      }
+      teardownActiveTurn();
 
       const abortController = new AbortController();
       let sttStream: SttStream;
@@ -75,23 +106,11 @@ export function createVoiceTurnSession(
           },
           onError(error) {
             if (activeTurn?.turnId !== turnId) return;
-            onEvent({
-              type: "turn.error",
-              turnId,
-              code: "STT_FAILED",
-              message: error.message,
-              recoverable: true,
-            });
+            emitRecoverableFailure(turnId, "STT_FAILED", error);
           },
         });
       } catch (err) {
-        onEvent({
-          type: "turn.error",
-          turnId,
-          code: "STT_FAILED",
-          message: err instanceof Error ? err.message : "Failed to open STT stream",
-          recoverable: true,
-        });
+        emitRecoverableFailure(turnId, "STT_FAILED", err);
         return;
       }
 
@@ -121,13 +140,7 @@ export function createVoiceTurnSession(
         if (activeTurn?.turnId === turnId) {
           activeTurn = null;
         }
-        onEvent({
-          type: "turn.error",
-          turnId,
-          code: "STT_FAILED",
-          message: err instanceof Error ? err.message : "STT finalization failed",
-          recoverable: true,
-        });
+        emitRecoverableFailure(turnId, "STT_FAILED", err);
         return;
       }
 
@@ -179,7 +192,10 @@ export function createVoiceTurnSession(
       let nextSentenceIndex = 0;
       let notifySentenceQueued: (() => void) | null = null;
       let llmFinished = false;
-      let failure: { code: VoiceErrorCode; error: unknown } | null = null;
+      let failure: {
+        code: "LLM_FAILED" | "TTS_FAILED";
+        error: unknown;
+      } | null = null;
 
       const wakeTtsQueue = () => {
         const wake = notifySentenceQueued;
@@ -189,7 +205,10 @@ export function createVoiceTurnSession(
         }
       };
 
-      const recordFailure = (code: VoiceErrorCode, error: unknown) => {
+      const recordFailure = (
+        code: "LLM_FAILED" | "TTS_FAILED",
+        error: unknown,
+      ) => {
         if (failure !== null) return;
         failure = { code, error };
         turn.abortController.abort();
@@ -203,13 +222,11 @@ export function createVoiceTurnSession(
         nextSentenceIndex += 1;
         const stream = providers.tts.synthesizeStream({
           text: sentenceText,
-          voiceId,
-          speakingRate,
+          voice,
           signal: turn.abortController.signal,
         });
         const iterator = stream[Symbol.asyncIterator]();
         const firstResultPromise = iterator.next();
-        // Prevent unhandled rejection if LLM fails before drainTtsTask awaits this item
         firstResultPromise.catch(() => {});
         sentenceQueue.push({ index, text: sentenceText, iterator, firstResultPromise });
         wakeTtsQueue();
@@ -313,24 +330,17 @@ export function createVoiceTurnSession(
       }
 
       if (turn.abortController.signal.aborted && failure === null) {
-        // Explicit user cancellation via cancelTurn()
         await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
         return;
       }
 
       if (failure !== null) {
         await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
-        const failedState = failure as { code: VoiceErrorCode; error: unknown };
-        onEvent({
-          type: "turn.error",
-          turnId,
-          code: failedState.code,
-          message:
-            failedState.error instanceof Error
-              ? failedState.error.message
-              : "Voice turn pipeline failed",
-          recoverable: true,
-        });
+        const failedState = failure as {
+          code: "LLM_FAILED" | "TTS_FAILED";
+          error: unknown;
+        };
+        emitRecoverableFailure(turnId, failedState.code, failedState.error);
         return;
       }
 
@@ -361,17 +371,11 @@ export function createVoiceTurnSession(
 
     cancelTurn(turnId) {
       if (!activeTurn || activeTurn.turnId !== turnId) return;
-      activeTurn.abortController.abort();
-      activeTurn.sttStream.close();
-      activeTurn = null;
+      teardownActiveTurn();
     },
 
     async close() {
-      if (activeTurn) {
-        activeTurn.abortController.abort();
-        activeTurn.sttStream.close();
-        activeTurn = null;
-      }
+      teardownActiveTurn();
     },
   };
 }

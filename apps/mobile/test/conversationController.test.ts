@@ -3,7 +3,7 @@ import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
 } from "@speechcoach/protocol";
-import { createConversationController } from "../src/session/createConversationController.js";
+import { createConversationController } from "../src/session/createConversationController";
 
 function createFakeMobileHarness() {
   let clockMs = 1_000;
@@ -23,6 +23,14 @@ function createFakeMobileHarness() {
     sentMessages,
     playedChunks,
     telemetryLogs,
+    latestStartedTurnId(): string {
+      const starts = sentMessages.filter((m) => m.type === "turn.start");
+      const latest = starts[starts.length - 1];
+      if (!latest || latest.type !== "turn.start") {
+        throw new Error("Expected a turn.start message to have been sent");
+      }
+      return latest.turnId;
+    },
     emitServerOpen() {
       openListener?.();
     },
@@ -85,7 +93,7 @@ function createFakeMobileHarness() {
 }
 
 describe("Mobile Conversation Flow Seam", () => {
-  it("completes a Hold-to-Talk voice turn without cutting off pauses, plays first audio chunk immediately, and records TTFA", async () => {
+  it("completes a Hold-to-Talk voice turn across Pressable pressIn/pressOut/press events, plays first audio immediately, and records TTFA", async () => {
     const harness = createFakeMobileHarness();
     const controller = createConversationController({
       transport: harness.transport,
@@ -96,6 +104,8 @@ describe("Mobile Conversation Flow Seam", () => {
     });
 
     controller.connect();
+    expect(controller.getState().connectionLabel).toBe("連線中…");
+
     harness.emitServerOpen();
     harness.emitServerEvent({
       type: "session.ready",
@@ -103,32 +113,31 @@ describe("Mobile Conversation Flow Seam", () => {
       region: "ap-northeast-1",
       providerMode: "live",
     });
-    expect(controller.getState().connectionStatus).toBe("connected");
-    expect(controller.getState().phase).toBe("idle");
+    expect(controller.getState().connectionLabel).toBe("已連線");
+    expect(controller.getState().micLabel).toBe("按住開始說英文");
 
-    // Hold-to-talk press in
     await controller.onMicPressIn();
-    expect(controller.getState().phase).toBe("recording");
+    expect(controller.getState().micLabel).toBe("放開結束發言");
 
+    const turnId = harness.latestStartedTurnId();
     harness.emitMicAudio("cGNtLTFh");
     harness.emitServerEvent({
       type: "transcript.interim",
-      turnId: controller.getState().activeTurnId!,
+      turnId,
       text: "I'd like to share...",
     });
     expect(controller.getState().liveUserTranscript).toBe("I'd like to share...");
 
-    // Simulate a 4-second thinking pause while holding button: stays in recording!
+    // 4-second thinking pause while holding button does not interrupt recording
     harness.advanceClock(4_000);
-    expect(controller.getState().phase).toBe("recording");
+    expect(controller.getState().micLabel).toBe("放開結束發言");
 
-    const turnId = controller.getState().activeTurnId!;
-
-    // User releases button at t = 5000ms
+    // React Native Pressable fires onPressOut followed by onPress on release
     await controller.onMicPressOut();
-    expect(controller.getState().phase).toBe("processing");
+    await controller.onMicTap();
+    expect(controller.getState().micLabel).toBe("正在理解並生成回應…");
 
-    harness.advanceClock(140); // t = 5140ms: final STT arrives
+    harness.advanceClock(140);
     harness.emitServerEvent({
       type: "transcript.final",
       turnId,
@@ -145,7 +154,7 @@ describe("Mobile Conversation Flow Seam", () => {
       },
     ]);
 
-    harness.advanceClock(310); // t = 5450ms: streaming LLM text begins
+    harness.advanceClock(310);
     harness.emitServerEvent({
       type: "assistant.text.delta",
       turnId,
@@ -153,7 +162,7 @@ describe("Mobile Conversation Flow Seam", () => {
       snapshot: "Awesome! ",
     });
 
-    harness.advanceClock(190); // t = 5640ms (+640ms since speech release!): first TTS chunk arrives & plays
+    harness.advanceClock(190);
     harness.emitServerEvent({
       type: "assistant.audio.chunk",
       turnId,
@@ -164,7 +173,7 @@ describe("Mobile Conversation Flow Seam", () => {
       text: "Awesome!",
     });
 
-    expect(controller.getState().phase).toBe("playing");
+    expect(controller.getState().micLabel).toBe("AI 夥伴回應播報中…");
     expect(controller.getState().lastTtfaMs).toBe(640);
     expect(harness.telemetryLogs).toEqual([{ turnId, ttfaMs: 640 }]);
 
@@ -188,10 +197,9 @@ describe("Mobile Conversation Flow Seam", () => {
       },
     });
 
-    // Still playing until audio playback queue finishes draining
-    expect(controller.getState().phase).toBe("playing");
+    expect(controller.getState().micLabel).toBe("AI 夥伴回應播報中…");
     harness.finishAudioPlayback(turnId);
-    expect(controller.getState().phase).toBe("idle");
+    expect(controller.getState().micLabel).toBe("按住開始說英文");
 
     expect(controller.getState().messages[1]).toEqual({
       id: `${turnId}:assistant`,
@@ -210,7 +218,7 @@ describe("Mobile Conversation Flow Seam", () => {
     });
   });
 
-  it("supports Tap-to-Toggle mode, recovers from turn.error, and serializes async mic start/stop without leaking an open mic", async () => {
+  it("supports Tap-to-Toggle Pressable gesture sequence, recovers from turn.error, and serializes async mic start/stop without leaking an open mic", async () => {
     const harness = createFakeMobileHarness();
     let micActive = false;
     let resolveMicStart: (() => void) | null = null;
@@ -252,11 +260,9 @@ describe("Mobile Conversation Flow Seam", () => {
     resolveMicStart!();
     await Promise.all([pressInPromise, pressOutPromise]);
 
-    // Hardware mic must be stopped, never left active after release!
     expect(micActive).toBe(false);
-    expect(controller.getState().phase).toBe("processing");
+    expect(controller.getState().micLabel).toBe("正在理解並生成回應…");
 
-    // Recover from empty speech error back to idle
     harness.emitServerEvent({
       type: "turn.error",
       turnId: "turn-1",
@@ -264,26 +270,31 @@ describe("Mobile Conversation Flow Seam", () => {
       message: "未偵測到語音內容，請再試一次。",
       recoverable: true,
     });
-    expect(controller.getState().phase).toBe("idle");
+    expect(controller.getState().micLabel).toBe("按住開始說英文");
     expect(controller.getState().bannerMessage).toBe("未偵測到語音內容，請再試一次。");
 
-    // Switch to Tap-to-Toggle ("tap") mode
+    // Switch to Tap-to-Toggle ("tap") mode and simulate full Pressable tap (pressIn -> pressOut -> press)
     controller.setGestureMode("tap");
-    expect(controller.getState().gestureMode).toBe("tap");
+    expect(controller.getState().micLabel).toBe("點擊開始說英文");
 
+    await controller.onMicPressIn();
+    await controller.onMicPressOut();
     const tapStartPromise = controller.onMicTap();
     resolveMicStart!();
     await tapStartPromise;
-    expect(controller.getState().phase).toBe("recording");
+
+    expect(controller.getState().micLabel).toBe("點擊結束發言");
     expect(micActive).toBe(true);
 
-    // Pause for 6 seconds in Tap-to-Toggle mode -> never cuts off prematurely
+    // 6-second thinking pause in Tap-to-Toggle mode does not end the turn
     harness.advanceClock(6_000);
-    expect(controller.getState().phase).toBe("recording");
+    expect(controller.getState().micLabel).toBe("點擊結束發言");
 
-    // Second tap ends and commits the turn
+    // Second Pressable tap (pressIn -> pressOut -> press) ends and commits the turn
+    await controller.onMicPressIn();
+    await controller.onMicPressOut();
     await controller.onMicTap();
     expect(micActive).toBe(false);
-    expect(controller.getState().phase).toBe("processing");
+    expect(controller.getState().micLabel).toBe("正在理解並生成回應…");
   });
 });

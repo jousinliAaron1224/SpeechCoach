@@ -1,4 +1,5 @@
 import { stripWavHeaderIfPresent } from "@speechcoach/protocol";
+import { readUtf8Lines } from "./streamLines.js";
 import type { TtsAudioChunk, TtsProvider, TtsSynthesizeInput } from "./types.js";
 
 export interface InworldTtsConfig {
@@ -40,12 +41,12 @@ export function createInworldRealtimeTtsProvider(
         },
         body: JSON.stringify({
           text: input.text,
-          voiceId: input.voiceId ?? defaultVoiceId,
+          voiceId: input.voice?.voiceId ?? defaultVoiceId,
           modelId,
           audioConfig: {
             audioEncoding: "LINEAR16",
             sampleRateHertz: sampleRateHz,
-            speakingRate: input.speakingRate ?? 1.0,
+            speakingRate: input.voice?.speakingRate ?? 1.0,
           },
         }),
         signal: input.signal,
@@ -58,54 +59,22 @@ export function createInworldRealtimeTtsProvider(
         );
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let lineBuffer = "";
       let isFirstChunk = true;
       let trailingOddByte: number | null = null;
 
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          lineBuffer += decoder.decode(value, { stream: true });
-
-          let newlineIndex = lineBuffer.indexOf("\n");
-          while (newlineIndex !== -1) {
-            const line = lineBuffer.slice(0, newlineIndex).trim();
-            lineBuffer = lineBuffer.slice(newlineIndex + 1);
-            newlineIndex = lineBuffer.indexOf("\n");
-
-            const chunk = decodeInworldNdjsonLine(
-              line,
-              isFirstChunk,
-              trailingOddByte,
-              sampleRateHz,
-            );
-            if (chunk) {
-              isFirstChunk = false;
-              trailingOddByte = chunk.nextOddByte;
-              if (chunk.pcmBytes.byteLength > 0) {
-                yield { pcmBytes: chunk.pcmBytes, sampleRateHz };
-              }
-            }
-          }
-        }
-
-        const remainingLine = lineBuffer.trim();
-        if (remainingLine.length > 0) {
-          const chunk = decodeInworldNdjsonLine(
-            remainingLine,
-            isFirstChunk,
-            trailingOddByte,
-            sampleRateHz,
-          );
-          if (chunk && chunk.pcmBytes.byteLength > 0) {
+      for await (const line of readUtf8Lines(response.body)) {
+        const chunk = decodeInworldNdjsonLine(
+          line,
+          isFirstChunk,
+          trailingOddByte,
+        );
+        if (chunk) {
+          isFirstChunk = false;
+          trailingOddByte = chunk.nextOddByte;
+          if (chunk.pcmBytes.byteLength > 0) {
             yield { pcmBytes: chunk.pcmBytes, sampleRateHz };
           }
         }
-      } finally {
-        reader.releaseLock();
       }
     },
   };
@@ -115,9 +84,7 @@ function decodeInworldNdjsonLine(
   line: string,
   isFirstChunk: boolean,
   carryByte: number | null,
-  _sampleRateHz: number,
 ): { pcmBytes: Uint8Array; nextOddByte: number | null } | null {
-  if (line.length === 0) return null;
   const parsed = JSON.parse(line) as InworldStreamChunkPayload;
   const base64Audio = parsed.result?.audioContent ?? parsed.audioContent;
   if (!base64Audio) return null;

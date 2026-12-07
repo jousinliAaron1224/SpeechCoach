@@ -7,14 +7,13 @@ import type {
   GatewayToClientEvent,
 } from "@speechcoach/protocol";
 import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
-import type { VoiceProviders } from "./providers/types.js";
+import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
 
 export interface GatewayConnectionConfig {
   region: string;
   providerMode: "live" | "mock";
   providers: VoiceProviders;
-  voiceId?: string;
-  speakingRate?: number;
+  voice?: VoiceOutputOptions;
   send: (serializedJsonEvent: string) => void;
 }
 
@@ -26,7 +25,7 @@ export interface GatewayConnectionHandle {
 export function attachGatewayConnection(
   config: GatewayConnectionConfig,
 ): GatewayConnectionHandle {
-  const { region, providerMode, providers, voiceId, speakingRate, send } = config;
+  const { region, providerMode, providers, voice, send } = config;
   let sessionId: string = randomUUID();
   let currentTurnId: string | null = null;
 
@@ -35,11 +34,17 @@ export function attachGatewayConnection(
   };
 
   const session = createVoiceTurnSession({
-    sessionId,
     providers,
     onEvent: sendEvent,
-    voiceId,
-    speakingRate,
+    voice,
+    onInternalError({ turnId, code, error }) {
+      console.error("[speechcoach-gateway] turn pipeline error:", {
+        sessionId,
+        turnId,
+        code,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
   });
 
   let controlQueue = Promise.resolve();
@@ -135,8 +140,7 @@ export interface GatewayServerOptions {
   region?: string;
   providerMode: "live" | "mock";
   providers: VoiceProviders;
-  voiceId?: string;
-  speakingRate?: number;
+  voice?: VoiceOutputOptions;
 }
 
 export interface RunningGatewayServer {
@@ -153,8 +157,7 @@ export async function createGatewayServer(
     region = process.env.FLY_REGION ?? process.env.GATEWAY_REGION ?? "ap-northeast-1",
     providerMode,
     providers,
-    voiceId,
-    speakingRate,
+    voice,
   } = options;
 
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -194,8 +197,7 @@ export async function createGatewayServer(
       region,
       providerMode,
       providers,
-      voiceId,
-      speakingRate,
+      voice,
       send(serialized) {
         if (socket.readyState === WebSocket.OPEN) {
           socket.send(serialized);
@@ -264,8 +266,7 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
       if (
         typeof msg.turnId !== "string" ||
         (msg.mode !== "hold" && msg.mode !== "tap") ||
-        typeof msg.sampleRateHz !== "number" ||
-        typeof msg.clientStartedAtMs !== "number"
+        typeof msg.sampleRateHz !== "number"
       ) {
         return null;
       }
@@ -274,7 +275,6 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
         turnId: msg.turnId,
         mode: msg.mode,
         sampleRateHz: msg.sampleRateHz,
-        clientStartedAtMs: msg.clientStartedAtMs,
       };
     case "turn.audio":
       if (typeof msg.turnId !== "string" || typeof msg.pcmBase64 !== "string") {
@@ -286,16 +286,12 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
         pcmBase64: msg.pcmBase64,
       };
     case "turn.stop":
-      if (
-        typeof msg.turnId !== "string" ||
-        typeof msg.clientStoppedAtMs !== "number"
-      ) {
+      if (typeof msg.turnId !== "string") {
         return null;
       }
       return {
         type: "turn.stop",
         turnId: msg.turnId,
-        clientStoppedAtMs: msg.clientStoppedAtMs,
       };
     case "turn.cancel":
       if (typeof msg.turnId !== "string") {

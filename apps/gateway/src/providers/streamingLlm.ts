@@ -1,3 +1,4 @@
+import { readUtf8Lines } from "./streamLines.js";
 import type { LlmProvider, LlmStreamInput } from "./types.js";
 
 export interface GeminiFlashConfig {
@@ -35,7 +36,6 @@ export function createGeminiFlashLlmProvider(
           generationConfig: {
             temperature: 0.7,
             maxOutputTokens: 220,
-            // Explicitly disable thinking mode for < 450 ms first-sentence latency
             thinkingConfig: {
               thinkingBudget: 0,
             },
@@ -132,38 +132,12 @@ export function createOpenAiStreamingLlmProvider(
 async function* readSseDataPayloads(
   stream: ReadableStream<Uint8Array>,
 ): AsyncIterable<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      let newlineIndex = buffer.indexOf("\n");
-      while (newlineIndex !== -1) {
-        const rawLine = buffer.slice(0, newlineIndex).trim();
-        buffer = buffer.slice(newlineIndex + 1);
-        if (rawLine.startsWith("data:")) {
-          const payload = rawLine.slice(5).trim();
-          if (payload.length > 0) {
-            yield payload;
-          }
-        }
-        newlineIndex = buffer.indexOf("\n");
-      }
-    }
-
-    const tail = buffer.trim();
-    if (tail.startsWith("data:")) {
-      const payload = tail.slice(5).trim();
+  for await (const line of readUtf8Lines(stream)) {
+    if (line.startsWith("data:")) {
+      const payload = line.slice(5).trim();
       if (payload.length > 0) {
         yield payload;
       }
     }
-  } finally {
-    reader.releaseLock();
   }
 }

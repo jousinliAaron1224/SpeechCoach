@@ -29,6 +29,11 @@ export interface LlmProvider {
   streamReply(input: LlmStreamInput): AsyncIterable<string>;
 }
 
+export interface VoiceOutputOptions {
+  voiceId?: string;
+  speakingRate?: number;
+}
+
 export interface TtsAudioChunk {
   pcmBytes: Uint8Array;
   sampleRateHz: number;
@@ -36,8 +41,7 @@ export interface TtsAudioChunk {
 
 export interface TtsSynthesizeInput {
   text: string;
-  voiceId?: string;
-  speakingRate?: number;
+  voice?: VoiceOutputOptions;
   signal: AbortSignal;
 }
 

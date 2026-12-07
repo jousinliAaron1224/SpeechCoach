@@ -8,8 +8,7 @@ export type VoiceErrorCode =
   | "LLM_FAILED"
   | "TTS_FAILED"
   | "EMPTY_SPEECH"
-  | "INVALID_MESSAGE"
-  | "TURN_STATE_CONFLICT";
+  | "INVALID_MESSAGE";
 
 export interface ServerTurnMetrics {
   sttFinalizeMs: number;
@@ -29,7 +28,6 @@ export type ClientToGatewayMessage =
       turnId: string;
       mode: RecordingGestureMode;
       sampleRateHz: number;
-      clientStartedAtMs: number;
     }
   | {
       type: "turn.audio";
@@ -39,7 +37,6 @@ export type ClientToGatewayMessage =
   | {
       type: "turn.stop";
       turnId: string;
-      clientStoppedAtMs: number;
     }
   | {
       type: "turn.cancel";

@@ -2,13 +2,28 @@ import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
 } from "@speechcoach/protocol";
-import type { GatewayTransport } from "../session/createConversationController.js";
+import type { GatewayTransport } from "../session/createConversationController";
 
-const DEFAULT_GATEWAY_WS_URL = "ws://localhost:8787/ws";
+const DEFAULT_GATEWAY_PORT = 8787;
 
-export function resolveGatewayWsUrl(): string {
+export function resolveGatewayWsUrl(bundleScriptUrl?: string | null): string {
   const configured = process.env.EXPO_PUBLIC_GATEWAY_WS_URL?.trim();
-  return configured && configured.length > 0 ? configured : DEFAULT_GATEWAY_WS_URL;
+  if (configured && configured.length > 0) {
+    return configured;
+  }
+
+  if (bundleScriptUrl) {
+    try {
+      const host = new URL(bundleScriptUrl).hostname;
+      if (host && host.length > 0) {
+        return `ws://${host}:${DEFAULT_GATEWAY_PORT}/ws`;
+      }
+    } catch {
+      // Fall back to localhost when script URL is not a standard URL
+    }
+  }
+
+  return `ws://localhost:${DEFAULT_GATEWAY_PORT}/ws`;
 }
 
 export function createWebSocketGatewayTransport(

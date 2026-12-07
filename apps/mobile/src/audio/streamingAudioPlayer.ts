@@ -5,8 +5,7 @@ import {
 } from "@speechcoach/protocol";
 import { createAudioPlayer, PLAYBACK_STATUS_UPDATE } from "expo-audio";
 import * as FileSystem from "expo-file-system";
-import { Platform } from "react-native";
-import type { StreamingAudioPlayer } from "../session/createConversationController.js";
+import type { StreamingAudioPlayer } from "../session/createConversationController";
 
 interface QueuedPcmSegment {
   turnId: string;
@@ -17,17 +16,6 @@ interface QueuedPcmSegment {
 }
 
 export function createStreamingAudioPlayer(): StreamingAudioPlayer {
-  if (
-    Platform.OS === "web" &&
-    typeof globalThis !== "undefined" &&
-    "AudioContext" in globalThis
-  ) {
-    return createWebAudioStreamingPlayer();
-  }
-  return createNativeExpoStreamingPlayer();
-}
-
-function createNativeExpoStreamingPlayer(): StreamingAudioPlayer {
   const queue: QueuedPcmSegment[] = [];
   const startedTurns = new Set<string>();
   let isPlaying = false;
@@ -44,7 +32,6 @@ function createNativeExpoStreamingPlayer(): StreamingAudioPlayer {
     const chunksToMerge: Uint8Array[] = [first.pcmBytes];
     let latestOnDrained = first.onDrained;
 
-    // Coalesce any chunks of the same turn/sample-rate that already arrived while previous audio played
     while (
       queue.length > 0 &&
       queue[0]!.turnId === turnId &&
@@ -160,93 +147,6 @@ function createNativeExpoStreamingPlayer(): StreamingAudioPlayer {
       activePlayerCleanup?.();
       activePlayerCleanup = null;
       isPlaying = false;
-    },
-  };
-}
-
-function createWebAudioStreamingPlayer(): StreamingAudioPlayer {
-  const AudioCtx = (
-    globalThis as unknown as { AudioContext: typeof AudioContext }
-  ).AudioContext;
-  let audioCtx: AudioContext | null = null;
-  let scheduledEndTime = 0;
-  let activeNodes: AudioBufferSourceNode[] = [];
-  const startedTurns = new Set<string>();
-  const pendingCountByTurn = new Map<string, number>();
-
-  const ensureContext = (sampleRateHz: number): AudioContext => {
-    if (!audioCtx || audioCtx.state === "closed") {
-      audioCtx = new AudioCtx({ sampleRate: sampleRateHz });
-      scheduledEndTime = 0;
-    }
-    if (audioCtx.state === "suspended") {
-      void audioCtx.resume();
-    }
-    return audioCtx;
-  };
-
-  return {
-    enqueueChunk(input) {
-      const pcmBytes = base64ToBytes(input.pcmBase64);
-      const sampleCount = Math.floor(pcmBytes.byteLength / 2);
-      if (sampleCount === 0) return;
-
-      const ctx = ensureContext(input.sampleRateHz);
-      const audioBuffer = ctx.createBuffer(1, sampleCount, input.sampleRateHz);
-      const channelData = audioBuffer.getChannelData(0);
-      const view = new DataView(
-        pcmBytes.buffer,
-        pcmBytes.byteOffset,
-        pcmBytes.byteLength,
-      );
-      for (let i = 0; i < sampleCount; i += 1) {
-        channelData[i] = view.getInt16(i * 2, true) / 32768;
-      }
-
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(ctx.destination);
-
-      const startAt = Math.max(ctx.currentTime, scheduledEndTime);
-      scheduledEndTime = startAt + audioBuffer.duration;
-      pendingCountByTurn.set(
-        input.turnId,
-        (pendingCountByTurn.get(input.turnId) ?? 0) + 1,
-      );
-      activeNodes.push(source);
-
-      if (!startedTurns.has(input.turnId)) {
-        startedTurns.add(input.turnId);
-        input.onFirstAudioStarted();
-      }
-
-      source.onended = () => {
-        activeNodes = activeNodes.filter((n) => n !== source);
-        const left = (pendingCountByTurn.get(input.turnId) ?? 1) - 1;
-        if (left <= 0) {
-          pendingCountByTurn.delete(input.turnId);
-          startedTurns.delete(input.turnId);
-          input.onDrained(input.turnId);
-        } else {
-          pendingCountByTurn.set(input.turnId, left);
-        }
-      };
-
-      source.start(startAt);
-    },
-
-    stopAll() {
-      for (const node of activeNodes) {
-        try {
-          node.stop();
-        } catch {
-          // Ignore already stopped
-        }
-      }
-      activeNodes = [];
-      startedTurns.clear();
-      pendingCountByTurn.clear();
-      scheduledEndTime = 0;
     },
   };
 }
