@@ -67,6 +67,9 @@ export interface VoiceTurnSession {
   stopTurn(input: { turnId: string }): Promise<void>;
   cancelTurn(turnId: string): void;
   setChineseRescueEnabled(enabled: boolean): void;
+  isChineseRescueEnabled(): boolean;
+  /** Changes the voice and/or speaking rate for everything synthesized from now on. */
+  setVoiceOutput(change: VoiceOutputOptions): void;
   auditionRescueSuggestion(input: {
     requestId: string;
     turnId: string;
@@ -94,13 +97,13 @@ export function createVoiceTurnSession(
     providers,
     onEvent,
     systemPrompt = DEFAULT_COACH_SYSTEM_PROMPT,
-    voice,
     now = () => performance.now(),
     onInternalError,
   } = options;
 
   const history: ConversationMessage[] = [];
   let activeTurn: ActiveTurnState | null = null;
+  let voice: VoiceOutputOptions | undefined = options.voice;
   let chineseRescueEnabled = options.chineseRescueEnabled ?? false;
   let latestRescueTurn: RescueTurnState | null = null;
   let auditionAbortController: AbortController | null = null;
@@ -492,6 +495,16 @@ export function createVoiceTurnSession(
 
     setChineseRescueEnabled(enabled) {
       chineseRescueEnabled = enabled;
+    },
+
+    isChineseRescueEnabled() {
+      return chineseRescueEnabled;
+    },
+
+    setVoiceOutput(change) {
+      voice = { ...voice, ...change };
+      // Cached previews were synthesized with the previous voice settings
+      latestRescueTurn?.auditionAudioCache.clear();
     },
 
     async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {

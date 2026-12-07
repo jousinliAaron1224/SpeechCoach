@@ -3,7 +3,44 @@ export { bytesToBase64, base64ToBytes } from "./base64";
 
 export type RecordingGestureMode = "hold" | "tap";
 
+export const TTS_SPEED_OPTIONS = [0.8, 1.0, 1.2] as const;
+export type TtsSpeed = (typeof TTS_SPEED_OPTIONS)[number];
+export const DEFAULT_TTS_SPEED: TtsSpeed = 1.0;
+
+export function isTtsSpeed(value: unknown): value is TtsSpeed {
+  return TTS_SPEED_OPTIONS.some((speed) => speed === value);
+}
+
+export interface VoiceOption {
+  voiceId: string;
+  /** Traditional Chinese label shown in settings. */
+  label: string;
+}
+
+export const VOICE_OPTIONS: readonly VoiceOption[] = [
+  { voiceId: "Ashley", label: "美式・溫暖女聲" },
+  { voiceId: "Oliver", label: "美式・清晰男聲" },
+  { voiceId: "Eleanor", label: "英式・親切女聲" },
+  { voiceId: "Duncan", label: "英式・沉穩男聲" },
+  { voiceId: "Jarrah", label: "澳洲・隨和男聲" },
+  { voiceId: "Kabir", label: "印度英語・穩健男聲" },
+];
+
+export function isVoiceId(value: unknown): value is string {
+  return VOICE_OPTIONS.some((voice) => voice.voiceId === value);
+}
+
+/** Preferences a client may set for the current session. */
+export interface SessionPreferences {
+  chineseRescueEnabled?: boolean;
+  ttsSpeed?: TtsSpeed;
+  voiceId?: string;
+}
+
 export type VoiceErrorCode =
+  | "AUTH_REQUIRED"
+  | "RATE_LIMITED"
+  | "SESSION_REPLACED"
   | "STT_FAILED"
   | "LLM_FAILED"
   | "TTS_FAILED"
@@ -26,15 +63,15 @@ export interface RescueSuggestion {
 }
 
 export type ClientToGatewayMessage =
-  | {
+  | ({
       type: "session.start";
       sessionId?: string;
-      chineseRescueEnabled?: boolean;
-    }
-  | {
+      /** Supabase access token; required when the gateway has persistence configured. */
+      accessToken?: string;
+    } & SessionPreferences)
+  | ({
       type: "session.update";
-      chineseRescueEnabled: boolean;
-    }
+    } & SessionPreferences)
   | {
       type: "rescue.audition";
       requestId: string;

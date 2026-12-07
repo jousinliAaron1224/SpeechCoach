@@ -1,4 +1,6 @@
 import { createGatewayServer } from "./gatewayServer.js";
+import { createDefaultGuardrails } from "./guardrails.js";
+import { createPersistenceFromEnv } from "./persistence/supabasePersistence.js";
 import { createProvidersFromEnv } from "./providers/createProvidersFromEnv.js";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -8,6 +10,7 @@ const region =
 
 async function main() {
   const { providerMode, providers, voiceId } = createProvidersFromEnv(process.env);
+  const persistence = createPersistenceFromEnv(process.env);
   const server = await createGatewayServer({
     port,
     host,
@@ -15,6 +18,8 @@ async function main() {
     providerMode,
     providers,
     voice: { voiceId },
+    persistence: persistence ?? undefined,
+    guardrails: createDefaultGuardrails(process.env),
   });
 
   console.log(
@@ -24,6 +29,7 @@ async function main() {
       wsUrl: `ws://${host === "0.0.0.0" ? "localhost" : host}:${server.port}/ws`,
       region,
       providerMode,
+      persistence: persistence ? "supabase" : "off",
     }),
   );
 

@@ -6,6 +6,16 @@ import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
 } from "@speechcoach/protocol";
+import { isTtsSpeed, isVoiceId, type SessionPreferences } from "@speechcoach/protocol";
+import type { GatewayGuardrails } from "./guardrails.js";
+import {
+  createSessionRecorder,
+  type SessionRecorder,
+} from "./persistence/sessionRecorder.js";
+import type {
+  AuthenticatedUser,
+  GatewayPersistence,
+} from "./persistence/types.js";
 import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
 import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
 
@@ -15,6 +25,13 @@ export interface GatewayConnectionConfig {
   providers: VoiceProviders;
   voice?: VoiceOutputOptions;
   send: (serializedJsonEvent: string) => void;
+  /** When set, every session must present a valid access token and is recorded. */
+  persistence?: GatewayPersistence;
+  guardrails?: GatewayGuardrails;
+  /** Identifies the device for anonymous rate limiting (the client IP address). */
+  deviceKey?: string;
+  /** Ends the underlying connection, e.g. when another device takes over the account. */
+  closeConnection?: () => void;
 }
 
 export interface GatewayConnectionHandle {
@@ -25,12 +42,35 @@ export interface GatewayConnectionHandle {
 export function attachGatewayConnection(
   config: GatewayConnectionConfig,
 ): GatewayConnectionHandle {
-  const { region, providerMode, providers, voice, send } = config;
+  const {
+    region,
+    providerMode,
+    providers,
+    voice,
+    send,
+    persistence,
+    guardrails,
+    deviceKey = "unknown-device",
+    closeConnection,
+  } = config;
   let sessionId: string = randomUUID();
   let currentTurnId: string | null = null;
+  let recorder: SessionRecorder | null = null;
+  let releaseStreamClaim: (() => void) | null = null;
+  // Without persistence configured (local mock/dev) every connection may talk right away.
+  let sessionOpen = persistence === undefined;
+  let closed = false;
 
   const sendEvent = (event: GatewayToClientEvent) => {
+    recorder?.observe(event);
     send(JSON.stringify(event));
+  };
+
+  const rejectSession = (
+    code: "AUTH_REQUIRED" | "RATE_LIMITED",
+    message: string,
+  ) => {
+    sendEvent({ type: "turn.error", code, message, recoverable: false });
   };
 
   const session = createVoiceTurnSession({
@@ -46,6 +86,89 @@ export function attachGatewayConnection(
       });
     },
   });
+
+  const applyPreferences = (preferences: SessionPreferences) => {
+    if (preferences.chineseRescueEnabled !== undefined) {
+      session.setChineseRescueEnabled(preferences.chineseRescueEnabled);
+    }
+    if (preferences.ttsSpeed !== undefined || preferences.voiceId !== undefined) {
+      session.setVoiceOutput({
+        ...(preferences.ttsSpeed !== undefined
+          ? { speakingRate: preferences.ttsSpeed }
+          : {}),
+        ...(preferences.voiceId !== undefined
+          ? { voiceId: preferences.voiceId }
+          : {}),
+      });
+    }
+  };
+
+  const openSession = async (
+    start: Extract<ClientToGatewayMessage, { type: "session.start" }>,
+  ) => {
+    if (persistence && recorder === null) {
+      const accessToken = start.accessToken?.trim();
+      let user: AuthenticatedUser | null = null;
+      if (accessToken) {
+        try {
+          user = await persistence.auth.verifyAccessToken(accessToken);
+        } catch (error) {
+          console.error("[speechcoach-gateway] token verification error:", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (closed) return;
+      if (!user) {
+        rejectSession("AUTH_REQUIRED", "登入狀態已過期，請重新開啟 App 再試一次。");
+        return;
+      }
+      if (
+        user.isAnonymous &&
+        guardrails &&
+        !guardrails.anonymousSessionStarts.tryConsume(deviceKey)
+      ) {
+        rejectSession(
+          "RATE_LIMITED",
+          "今天的試用練習已經很充實了，稍後再回來，或登入帳號繼續練習。",
+        );
+        return;
+      }
+      releaseStreamClaim =
+        guardrails?.streams.claim(user.userId, () => {
+          sendEvent({
+            type: "turn.error",
+            code: "SESSION_REPLACED",
+            message: "這個帳號已在另一個裝置開始對話，這裡先暫停。",
+            recoverable: false,
+          });
+          closeConnection?.();
+        }) ?? null;
+      recorder = createSessionRecorder({
+        store: persistence.store,
+        user,
+        isChineseRescueEnabled: () => session.isChineseRescueEnabled(),
+        onError(error) {
+          console.error("[speechcoach-gateway] persistence error:", {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
+      sessionOpen = true;
+    }
+
+    if (start.sessionId && start.sessionId.trim().length > 0) {
+      sessionId = start.sessionId.trim();
+    }
+    applyPreferences(start);
+    sendEvent({
+      type: "session.ready",
+      sessionId,
+      region,
+      providerMode,
+    });
+  };
 
   let controlQueue = Promise.resolve();
 
@@ -79,29 +202,19 @@ export function attachGatewayConnection(
 
       switch (parsed.type) {
         case "session.start": {
-          if (parsed.sessionId && parsed.sessionId.trim().length > 0) {
-            sessionId = parsed.sessionId.trim();
-          }
-          if (parsed.chineseRescueEnabled !== undefined) {
-            session.setChineseRescueEnabled(parsed.chineseRescueEnabled);
-          }
-          sendEvent({
-            type: "session.ready",
-            sessionId,
-            region,
-            providerMode,
-          });
+          // Queued so that anything sent right after waits for sign-in to be checked
+          controlQueue = controlQueue.then(() => openSession(parsed));
           break;
         }
         case "session.update": {
-          const enabled = parsed.chineseRescueEnabled;
-          // Queued so the switch applies in order with turn start/stop messages
+          // Queued so the change applies in order with turn start/stop messages
           controlQueue = controlQueue.then(() => {
-            session.setChineseRescueEnabled(enabled);
+            applyPreferences(parsed);
           });
           break;
         }
         case "rescue.audition": {
+          if (!sessionOpen) break;
           void session.auditionRescueSuggestion({
             requestId: parsed.requestId,
             turnId: parsed.turnId,
@@ -111,12 +224,16 @@ export function attachGatewayConnection(
         }
         case "turn.start": {
           currentTurnId = parsed.turnId;
-          controlQueue = controlQueue.then(() =>
-            session.startTurn({
+          controlQueue = controlQueue.then(() => {
+            if (!sessionOpen) {
+              rejectSession("AUTH_REQUIRED", "請先登入後再開始對話。");
+              return;
+            }
+            return session.startTurn({
               turnId: parsed.turnId,
               sampleRateHz: parsed.sampleRateHz,
-            }),
-          );
+            });
+          });
           break;
         }
         case "turn.audio": {
@@ -147,8 +264,12 @@ export function attachGatewayConnection(
     },
 
     async close() {
+      closed = true;
       currentTurnId = null;
+      releaseStreamClaim?.();
+      releaseStreamClaim = null;
       await session.close();
+      await recorder?.close();
     },
   };
 }
@@ -160,6 +281,8 @@ export interface GatewayServerOptions {
   providerMode: "live" | "mock";
   providers: VoiceProviders;
   voice?: VoiceOutputOptions;
+  persistence?: GatewayPersistence;
+  guardrails?: GatewayGuardrails;
 }
 
 export interface RunningGatewayServer {
@@ -177,6 +300,8 @@ export async function createGatewayServer(
     providerMode,
     providers,
     voice,
+    persistence,
+    guardrails,
   } = options;
 
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -211,12 +336,18 @@ export async function createGatewayServer(
     path: "/ws",
   });
 
-  wss.on("connection", (socket) => {
+  wss.on("connection", (socket, request) => {
     const connection = attachGatewayConnection({
       region,
       providerMode,
       providers,
       voice,
+      persistence,
+      guardrails,
+      deviceKey: resolveClientAddress(request),
+      closeConnection() {
+        socket.close(4001, "session replaced");
+      },
       send(serialized) {
         if (socket.readyState === WebSocket.OPEN) {
           socket.send(serialized);
@@ -276,29 +407,27 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
   }
   const msg = value as Record<string, unknown>;
   switch (msg.type) {
-    case "session.start":
+    case "session.start": {
       if (msg.sessionId !== undefined && typeof msg.sessionId !== "string") {
         return null;
       }
-      if (
-        msg.chineseRescueEnabled !== undefined &&
-        typeof msg.chineseRescueEnabled !== "boolean"
-      ) {
+      if (msg.accessToken !== undefined && typeof msg.accessToken !== "string") {
         return null;
       }
+      const preferences = parseSessionPreferences(msg);
+      if (!preferences) return null;
       return {
         type: "session.start",
         sessionId: msg.sessionId,
-        chineseRescueEnabled: msg.chineseRescueEnabled,
+        accessToken: msg.accessToken,
+        ...preferences,
       };
-    case "session.update":
-      if (typeof msg.chineseRescueEnabled !== "boolean") {
-        return null;
-      }
-      return {
-        type: "session.update",
-        chineseRescueEnabled: msg.chineseRescueEnabled,
-      };
+    }
+    case "session.update": {
+      const preferences = parseSessionPreferences(msg);
+      if (!preferences || Object.keys(preferences).length === 0) return null;
+      return { type: "session.update", ...preferences };
+    }
     case "rescue.audition":
       if (
         typeof msg.requestId !== "string" ||
@@ -353,4 +482,32 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
     default:
       return null;
   }
+}
+
+function parseSessionPreferences(
+  msg: Record<string, unknown>,
+): SessionPreferences | null {
+  const preferences: SessionPreferences = {};
+  if (msg.chineseRescueEnabled !== undefined) {
+    if (typeof msg.chineseRescueEnabled !== "boolean") return null;
+    preferences.chineseRescueEnabled = msg.chineseRescueEnabled;
+  }
+  if (msg.ttsSpeed !== undefined) {
+    if (!isTtsSpeed(msg.ttsSpeed)) return null;
+    preferences.ttsSpeed = msg.ttsSpeed;
+  }
+  if (msg.voiceId !== undefined) {
+    if (!isVoiceId(msg.voiceId)) return null;
+    preferences.voiceId = msg.voiceId;
+  }
+  return preferences;
+}
+
+function resolveClientAddress(request: IncomingMessage): string {
+  // Behind the Fly.io proxy the socket address is the proxy, not the device
+  const flyClientIp = request.headers["fly-client-ip"];
+  if (typeof flyClientIp === "string" && flyClientIp.length > 0) {
+    return flyClientIp;
+  }
+  return request.socket.remoteAddress ?? "unknown-device";
 }
