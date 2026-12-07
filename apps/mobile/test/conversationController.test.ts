@@ -356,6 +356,7 @@ describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
     expect(harness.sentMessages[0]).toEqual({
       type: "session.start",
       chineseRescueEnabled: true,
+      ttsSpeed: 1,
     });
     expect(controller.getState().rescueCard).toBeNull();
 
@@ -541,6 +542,7 @@ describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
     expect(harness.sentMessages[0]).toEqual({
       type: "session.start",
       chineseRescueEnabled: false,
+      ttsSpeed: 1,
     });
 
     controller.setChineseRescueEnabled(true);
@@ -549,6 +551,7 @@ describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
     expect(harness.sentMessages.at(-1)).toEqual({
       type: "session.start",
       chineseRescueEnabled: true,
+      ttsSpeed: 1,
     });
     harness.emitServerEvent({
       type: "session.ready",
@@ -663,5 +666,204 @@ describe("Mobile Conversation Flow Seam: session soft limit", () => {
     await controller.onMicPressIn();
     expect(controller.getState().phase).toBe("recording");
     expect(controller.getState().bannerMessage).toBeNull();
+  });
+});
+
+describe("Mobile Conversation Flow Seam: sign-in token, AI speed/voice and replay", () => {
+  function setup(options?: {
+    getAccessToken?: () => Promise<string | null>;
+  }) {
+    const harness = createFakeMobileHarness();
+    const savedPreferences: unknown[] = [];
+    const controller = createConversationController({
+      transport: harness.transport,
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+      getAccessToken: options?.getAccessToken,
+      onPreferencesChanged: (prefs) => savedPreferences.push(prefs),
+    });
+    const ready = () =>
+      harness.emitServerEvent({
+        type: "session.ready",
+        sessionId: "sess-1",
+        region: "ap-northeast-1",
+        providerMode: "live",
+      });
+    return { harness, controller, savedPreferences, ready };
+  }
+
+  async function completeTurnWithAudio(
+    harness: ReturnType<typeof createFakeMobileHarness>,
+    controller: ReturnType<typeof createConversationController>,
+    audio: string[],
+  ) {
+    await controller.onMicPressIn();
+    const turnId = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    audio.forEach((pcmBase64, chunkIndex) =>
+      harness.emitServerEvent({
+        type: "assistant.audio.chunk",
+        turnId,
+        sentenceIndex: 0,
+        chunkIndex,
+        pcmBase64,
+        sampleRateHz: 24_000,
+        text: "Sure.",
+      }),
+    );
+    harness.emitServerEvent({
+      type: "turn.completed",
+      turnId,
+      userText: "Hi.",
+      assistantText: "Sure.",
+      metrics: {
+        sttFinalizeMs: 1,
+        llmFirstTokenMs: 1,
+        llmFirstSentenceMs: 1,
+        ttsFirstAudioMs: 1,
+        gatewayTtfaMs: 1,
+      },
+    });
+    harness.finishAudioPlayback(turnId);
+    return turnId;
+  }
+
+  it("presents the sign-in token when the session starts, fetching a fresh one on every reconnect", async () => {
+    const tokens = ["token-1", "token-2"];
+    const { harness, controller } = setup({
+      getAccessToken: async () => tokens.shift() ?? null,
+    });
+
+    controller.connect();
+    harness.emitServerOpen();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.sentMessages).toEqual([
+      {
+        type: "session.start",
+        chineseRescueEnabled: true,
+        ttsSpeed: 1,
+        accessToken: "token-1",
+      },
+    ]);
+
+    controller.connect();
+    harness.emitServerOpen();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.sentMessages.at(-1)).toMatchObject({ accessToken: "token-2" });
+  });
+
+  it("switches AI speaking speed and voice mid-conversation, tells the gateway, and hands the change over to be saved", async () => {
+    const { harness, controller, savedPreferences, ready } = setup();
+    controller.connect();
+    harness.emitServerOpen();
+    ready();
+    expect(controller.getState()).toMatchObject({ ttsSpeed: 1, voiceId: null });
+
+    controller.setTtsSpeed(0.8);
+    expect(harness.sentMessages.at(-1)).toEqual({ type: "session.update", ttsSpeed: 0.8 });
+    controller.setVoiceId("Eleanor");
+    expect(harness.sentMessages.at(-1)).toEqual({ type: "session.update", voiceId: "Eleanor" });
+    controller.setChineseRescueEnabled(false);
+
+    expect(controller.getState()).toMatchObject({ ttsSpeed: 0.8, voiceId: "Eleanor" });
+    expect(savedPreferences).toEqual([
+      { chineseRescueEnabled: true, ttsSpeed: 0.8, voiceId: null },
+      { chineseRescueEnabled: true, ttsSpeed: 0.8, voiceId: "Eleanor" },
+      { chineseRescueEnabled: false, ttsSpeed: 0.8, voiceId: "Eleanor" },
+    ]);
+
+    // Choosing the same value again is a no-op
+    const sentCount = harness.sentMessages.length;
+    controller.setTtsSpeed(0.8);
+    expect(harness.sentMessages).toHaveLength(sentCount);
+
+    // The chosen settings are sent again when reconnecting
+    controller.connect();
+    harness.emitServerOpen();
+    expect(harness.sentMessages.at(-1)).toEqual({
+      type: "session.start",
+      chineseRescueEnabled: false,
+      ttsSpeed: 0.8,
+      voiceId: "Eleanor",
+    });
+  });
+
+  it("applies preferences loaded from the profile without saving them back", async () => {
+    const { harness, controller, savedPreferences, ready } = setup();
+    controller.connect();
+    harness.emitServerOpen();
+    ready();
+
+    controller.applyStoredPreferences({
+      chineseRescueEnabled: false,
+      ttsSpeed: 1.2,
+      voiceId: "Duncan",
+    });
+
+    expect(controller.getState()).toMatchObject({
+      chineseRescueEnabled: false,
+      ttsSpeed: 1.2,
+      voiceId: "Duncan",
+    });
+    expect(harness.sentMessages.at(-1)).toEqual({
+      type: "session.update",
+      chineseRescueEnabled: false,
+      ttsSpeed: 1.2,
+      voiceId: "Duncan",
+    });
+    expect(savedPreferences).toEqual([]);
+  });
+
+  it("replays the latest AI reply from audio it already has, without asking the gateway for anything", async () => {
+    const { harness, controller, ready } = setup();
+    controller.connect();
+    harness.emitServerOpen();
+    ready();
+    expect(controller.getState().canReplayLastReply).toBe(false);
+    controller.replayLastReply();
+    expect(controller.getState().phase).toBe("idle");
+
+    await completeTurnWithAudio(harness, controller, ["b2xk"]);
+    await completeTurnWithAudio(harness, controller, ["YQ==", "Yg=="]);
+    expect(controller.getState().canReplayLastReply).toBe(true);
+    expect(controller.getState().phase).toBe("idle");
+
+    const sentBefore = harness.sentMessages.length;
+    harness.playedChunks.length = 0;
+    controller.replayLastReply();
+
+    // Only the most recent reply is replayed
+    expect(harness.playedChunks.map((c) => c.pcmBase64)).toEqual(["YQ==", "Yg=="]);
+    expect(harness.sentMessages).toHaveLength(sentBefore);
+    expect(controller.getState().phase).toBe("playing");
+
+    harness.finishAudioPlayback(harness.playedChunks[0]!.turnId);
+    expect(controller.getState().phase).toBe("idle");
+
+    // Tapping replay again while it plays stops it
+    controller.replayLastReply();
+    expect(controller.getState().phase).toBe("playing");
+    controller.replayLastReply();
+    expect(controller.getState().phase).toBe("idle");
+    expect(harness.playedChunks).toEqual([]);
+  });
+
+  it("explains in plain words when the account is taken over by another device", async () => {
+    const { harness, controller, ready } = setup();
+    controller.connect();
+    harness.emitServerOpen();
+    ready();
+    harness.emitServerEvent({
+      type: "turn.error",
+      code: "SESSION_REPLACED",
+      message: "這個帳號已在另一個裝置開始對話，這裡先暫停。",
+      recoverable: false,
+    });
+    expect(controller.getState().bannerMessage).toBe(
+      "這個帳號已在另一個裝置開始對話，這裡先暫停。",
+    );
   });
 });

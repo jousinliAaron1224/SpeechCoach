@@ -1,3 +1,7 @@
+import {
+  DEFAULT_TTS_SPEED,
+  type TtsSpeed,
+} from "@speechcoach/protocol";
 import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
@@ -35,6 +39,17 @@ export interface ConversationViewState {
   chineseRescueEnabled: boolean;
   chineseRescueLabel: string;
   rescueCard: RescueCardViewState | null;
+  ttsSpeed: TtsSpeed;
+  /** null means the gateway's default voice. */
+  voiceId: string | null;
+  canReplayLastReply: boolean;
+}
+
+/** Preferences that follow the user across devices once stored in their profile. */
+export interface ConversationPreferences {
+  chineseRescueEnabled: boolean;
+  ttsSpeed: TtsSpeed;
+  voiceId: string | null;
 }
 
 export interface RescueCardViewState {
@@ -84,8 +99,12 @@ export interface CreateConversationControllerOptions {
   recorder: StreamingAudioRecorder;
   player: StreamingAudioPlayer;
   now?: () => number;
-  /** Until profiles exist (Ticket 02), the switch starts on unless told otherwise. */
+  /** Used until the stored profile preferences arrive; the switch starts on by default. */
   initialChineseRescueEnabled?: boolean;
+  /** Supplies the sign-in token sent to the gateway when a session starts. */
+  getAccessToken?: () => Promise<string | null>;
+  /** Called when the user changes a preference, so it can be saved to their profile. */
+  onPreferencesChanged?: (preferences: ConversationPreferences) => void;
   onTurnTtfaMeasured?: (telemetry: TurnTtfaTelemetry) => void;
 }
 
@@ -100,6 +119,12 @@ export interface ConversationController {
   setChineseRescueEnabled(enabled: boolean): void;
   auditionRescueSuggestion(suggestionIndex: number): void;
   dismissRescueCard(): void;
+  setTtsSpeed(speed: TtsSpeed): void;
+  setVoiceId(voiceId: string): void;
+  /** Applies preferences loaded from the profile, without saving them back. */
+  applyStoredPreferences(preferences: Partial<ConversationPreferences>): void;
+  /** Plays the latest AI reply again from the audio already received (no new synthesis). */
+  replayLastReply(): void;
   dispose(): Promise<void>;
 }
 
@@ -118,6 +143,14 @@ interface InternalCoreState {
     suggestions: readonly RescueSuggestion[];
     auditioningIndex: number | null;
   } | null;
+  ttsSpeed: TtsSpeed;
+  voiceId: string | null;
+  canReplayLastReply: boolean;
+}
+
+interface CachedReplyAudio {
+  turnId: string;
+  chunks: Array<{ pcmBase64: string; sampleRateHz: number }>;
 }
 
 export function createConversationController(
@@ -129,6 +162,8 @@ export function createConversationController(
     player,
     now = () => performance.now(),
     onTurnTtfaMeasured,
+    getAccessToken,
+    onPreferencesChanged,
   } = options;
 
   let socket: GatewaySocketHandle | null = null;
@@ -144,6 +179,9 @@ export function createConversationController(
     serverCompleted: boolean;
     playbackPending: boolean;
   } | null = null;
+  let lastReplyAudio: CachedReplyAudio | null = null;
+  let replayCounter = 0;
+  let activeReplayId: string | null = null;
   const measuredTurns = new Set<string>();
   const turnTtfaByTurnId = new Map<string, number>();
 
@@ -158,6 +196,9 @@ export function createConversationController(
     bannerMessage: null,
     chineseRescueEnabled: options.initialChineseRescueEnabled ?? true,
     rescue: null,
+    ttsSpeed: DEFAULT_TTS_SPEED,
+    voiceId: null,
+    canReplayLastReply: false,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
@@ -193,6 +234,45 @@ export function createConversationController(
     if (!activeAudition) return;
     player.stopAll();
     clearAuditionIndicator();
+  };
+
+  const currentPreferences = (): ConversationPreferences => ({
+    chineseRescueEnabled: core.chineseRescueEnabled,
+    ttsSpeed: core.ttsSpeed,
+    voiceId: core.voiceId,
+  });
+
+  const sendSessionStart = (
+    target: GatewaySocketHandle,
+    accessToken: string | null,
+  ) => {
+    target.send({
+      type: "session.start",
+      chineseRescueEnabled: core.chineseRescueEnabled,
+      ttsSpeed: core.ttsSpeed,
+      ...(core.voiceId !== null ? { voiceId: core.voiceId } : {}),
+      ...(accessToken ? { accessToken } : {}),
+    });
+  };
+
+  const sendPreferenceUpdate = (
+    update: Omit<
+      Extract<ClientToGatewayMessage, { type: "session.update" }>,
+      "type"
+    >,
+  ) => {
+    if (core.connectionStatus === "connected") {
+      socket?.send({ type: "session.update", ...update });
+    }
+  };
+
+  const stopReplay = () => {
+    if (activeReplayId === null) return;
+    activeReplayId = null;
+    player.stopAll();
+    if (core.phase === "playing") {
+      updateCore({ phase: "idle" });
+    }
   };
 
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
@@ -318,6 +398,16 @@ export function createConversationController(
       }
       case "assistant.audio.chunk": {
         playbackActiveTurnId = event.turnId;
+        if (lastReplyAudio?.turnId !== event.turnId) {
+          lastReplyAudio = { turnId: event.turnId, chunks: [] };
+        }
+        lastReplyAudio.chunks.push({
+          pcmBase64: event.pcmBase64,
+          sampleRateHz: event.sampleRateHz,
+        });
+        if (!core.canReplayLastReply) {
+          updateCore({ canReplayLastReply: true });
+        }
         player.enqueueChunk({
           turnId: event.turnId,
           pcmBase64: event.pcmBase64,
@@ -428,6 +518,7 @@ export function createConversationController(
       }
       case "turn.error": {
         player.stopAll();
+        activeReplayId = null;
         clearAuditionIndicator();
         activeTurnId = null;
         playbackActiveTurnId = null;
@@ -448,14 +539,25 @@ export function createConversationController(
       updateCore({ connectionStatus: "connecting", bannerMessage: null });
       socket = transport.connect({
         onOpen() {
-          socket?.send({
-            type: "session.start",
-            chineseRescueEnabled: core.chineseRescueEnabled,
-          });
+          const openedSocket = socket;
+          if (!openedSocket) return;
+          if (!getAccessToken) {
+            sendSessionStart(openedSocket, null);
+            return;
+          }
+          void getAccessToken()
+            .catch(() => null)
+            .then((accessToken) => {
+              // A newer connect() may have replaced this socket while we waited
+              if (socket === openedSocket) {
+                sendSessionStart(openedSocket, accessToken);
+              }
+            });
         },
         onEvent: handleGatewayEvent,
         onClose() {
           activeTurnId = null;
+          activeReplayId = null;
           stopAudition();
           updateCore({
             connectionStatus: "disconnected",
@@ -511,8 +613,78 @@ export function createConversationController(
         chineseRescueEnabled: enabled,
         rescue: enabled ? core.rescue : null,
       });
-      if (core.connectionStatus === "connected") {
-        socket?.send({ type: "session.update", chineseRescueEnabled: enabled });
+      sendPreferenceUpdate({ chineseRescueEnabled: enabled });
+      onPreferencesChanged?.(currentPreferences());
+    },
+
+    setTtsSpeed(speed) {
+      if (core.ttsSpeed === speed) return;
+      updateCore({ ttsSpeed: speed });
+      sendPreferenceUpdate({ ttsSpeed: speed });
+      onPreferencesChanged?.(currentPreferences());
+    },
+
+    setVoiceId(voiceId) {
+      if (core.voiceId === voiceId) return;
+      updateCore({ voiceId });
+      sendPreferenceUpdate({ voiceId });
+      onPreferencesChanged?.(currentPreferences());
+    },
+
+    applyStoredPreferences(stored) {
+      const next = { ...currentPreferences(), ...stored };
+      const changed = {
+        ...(next.chineseRescueEnabled !== core.chineseRescueEnabled
+          ? { chineseRescueEnabled: next.chineseRescueEnabled }
+          : {}),
+        ...(next.ttsSpeed !== core.ttsSpeed ? { ttsSpeed: next.ttsSpeed } : {}),
+        ...(next.voiceId !== null && next.voiceId !== core.voiceId
+          ? { voiceId: next.voiceId }
+          : {}),
+      };
+      if (Object.keys(changed).length === 0) return;
+      if (changed.chineseRescueEnabled === false) {
+        stopAudition();
+      }
+      updateCore({
+        ...changed,
+        rescue: next.chineseRescueEnabled ? core.rescue : null,
+      });
+      sendPreferenceUpdate(changed);
+    },
+
+    replayLastReply() {
+      if (activeReplayId !== null) {
+        // Tapping again while it plays stops the replay
+        stopReplay();
+        return;
+      }
+      const cached = lastReplyAudio;
+      if (
+        !cached ||
+        cached.chunks.length === 0 ||
+        core.phase !== "idle" ||
+        core.connectionStatus !== "connected"
+      ) {
+        return;
+      }
+      stopAudition();
+      replayCounter += 1;
+      const replayId = `replay-${replayCounter}`;
+      activeReplayId = replayId;
+      updateCore({ phase: "playing" });
+      for (const chunk of cached.chunks) {
+        player.enqueueChunk({
+          turnId: replayId,
+          pcmBase64: chunk.pcmBase64,
+          sampleRateHz: chunk.sampleRateHz,
+          onFirstAudioStarted() {},
+          onDrained(drainedId) {
+            if (drainedId !== replayId || activeReplayId !== replayId) return;
+            activeReplayId = null;
+            updateCore({ phase: "idle" });
+          },
+        });
       }
     },
 
@@ -594,6 +766,9 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
           auditioningIndex: core.rescue.auditioningIndex,
         }
       : null,
+    ttsSpeed: core.ttsSpeed,
+    voiceId: core.voiceId,
+    canReplayLastReply: core.canReplayLastReply,
   };
 }
 

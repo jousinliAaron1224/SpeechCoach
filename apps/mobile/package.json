@@ -4,16 +4,18 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "start": "expo start",
-    "ios": "expo start --ios",
-    "android": "expo start --android",
-    "web": "expo start --web",
+    "start": "node --env-file-if-exists=../../.env ../../node_modules/.bin/expo start",
+    "ios": "node --env-file-if-exists=../../.env ../../node_modules/.bin/expo start --ios",
+    "android": "node --env-file-if-exists=../../.env ../../node_modules/.bin/expo start --android",
+    "web": "node --env-file-if-exists=../../.env ../../node_modules/.bin/expo start --web",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
     "@siteed/audio-studio": "^3.2.1",
     "@speechcoach/protocol": "*",
+    "@supabase/supabase-js": "^2.120.0",
     "expo": "~58.1.1",
     "expo-audio": "~58.0.12",
     "expo-constants": "~58.0.16",

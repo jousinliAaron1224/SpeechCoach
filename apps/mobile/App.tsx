@@ -1,9 +1,11 @@
 import Constants from "expo-constants";
 import { StatusBar } from "expo-status-bar";
+import { TTS_SPEED_OPTIONS } from "@speechcoach/protocol";
 import React, {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -15,6 +17,11 @@ import {
   Text,
   View,
 } from "react-native";
+import {
+  type AccountController,
+  createAccountController,
+} from "./src/auth/createAccountController";
+import { createSupabaseAuthClient } from "./src/auth/supabaseAuthClient";
 import { createNativeStreamingRecorder } from "./src/audio/pcmAudioRecorder";
 import { createStreamingAudioPlayer } from "./src/audio/streamingAudioPlayer";
 import {
@@ -23,6 +30,7 @@ import {
   type RescueCardViewState,
   createConversationController,
 } from "./src/session/createConversationController";
+import { SettingsSheet, formatSpeed } from "./src/screens/SettingsSheet";
 import {
   createWebSocketGatewayTransport,
   resolveGatewayWsUrl,
@@ -45,12 +53,36 @@ export default function App() {
     return resolveGatewayWsUrl(hostHint);
   }, []);
 
+  const controllerRef = useRef<ConversationController | null>(null);
+
+  const account = useMemo(
+    () =>
+      createAccountController({
+        client: createSupabaseAuthClient(),
+        onUserSwitched() {
+          // A different user signed in or out: load their preferences and reconnect as them
+          void (async () => {
+            const stored = await account.loadPreferences();
+            const active = controllerRef.current;
+            if (!active) return;
+            if (stored) active.applyStoredPreferences(stored);
+            active.connect();
+          })();
+        },
+      }),
+    [],
+  );
+
   const controller = useMemo(
     () =>
       createConversationController({
         transport: createWebSocketGatewayTransport(gatewayUrl),
         recorder: createNativeStreamingRecorder(),
         player: createStreamingAudioPlayer(),
+        getAccessToken: () => account.getAccessToken(),
+        onPreferencesChanged(preferences) {
+          void account.savePreferences(preferences);
+        },
         onTurnTtfaMeasured({ turnId, ttfaMs }) {
           console.info(
             JSON.stringify({
@@ -62,26 +94,46 @@ export default function App() {
           );
         },
       }),
-    [gatewayUrl],
+    [gatewayUrl, account],
   );
 
   useEffect(() => {
-    controller.connect();
+    controllerRef.current = controller;
+    let cancelled = false;
+    void (async () => {
+      // Anonymous trial needs no registration: sign-in is restored or created silently
+      await account.start();
+      const stored = await account.loadPreferences();
+      if (cancelled) return;
+      if (stored) controller.applyStoredPreferences(stored);
+      controller.connect();
+    })();
     return () => {
+      cancelled = true;
+      controllerRef.current = null;
       void controller.dispose();
     };
-  }, [controller]);
+  }, [controller, account]);
 
-  return <ConversationScreen controller={controller} gatewayUrl={gatewayUrl} />;
+  return (
+    <ConversationScreen
+      controller={controller}
+      account={account}
+      gatewayUrl={gatewayUrl}
+    />
+  );
 }
 
 export function ConversationScreen({
   controller,
+  account,
   gatewayUrl,
 }: {
   controller: ConversationController;
+  account: AccountController;
   gatewayUrl?: string;
 }) {
+  const [settingsVisible, setSettingsVisible] = useState(false);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(
     null,
   );
@@ -131,6 +183,15 @@ export function ConversationScreen({
                 </Text>
               </View>
             ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="設定"
+              onPress={() => setSettingsVisible(true)}
+              style={styles.settingsButton}
+            >
+              <Text style={styles.settingsButtonText}>設定</Text>
+            </Pressable>
 
             <Pressable
               onPress={() => {
@@ -236,6 +297,41 @@ export function ConversationScreen({
             />
           </View>
 
+          <View style={styles.playbackRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={
+                !state.canReplayLastReply ||
+                state.connectionStatus !== "connected" ||
+                (state.phase !== "idle" && state.phase !== "playing")
+              }
+              onPress={() => controller.replayLastReply()}
+              style={[
+                styles.playbackChip,
+                !state.canReplayLastReply && styles.playbackChipDisabled,
+              ]}
+            >
+              <Text style={styles.playbackChipText}>🔁 重播上一句</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`AI 說話速度 ${formatSpeed(state.ttsSpeed)}`}
+              onPress={() => {
+                const currentIndex = TTS_SPEED_OPTIONS.indexOf(state.ttsSpeed);
+                controller.setTtsSpeed(
+                  TTS_SPEED_OPTIONS[
+                    (currentIndex + 1) % TTS_SPEED_OPTIONS.length
+                  ]!,
+                );
+              }}
+              style={styles.playbackChip}
+            >
+              <Text style={styles.playbackChipText}>
+                語速 {formatSpeed(state.ttsSpeed)}
+              </Text>
+            </Pressable>
+          </View>
+
           <View style={styles.modeSwitch}>
             <Pressable
               disabled={!canSwitchMode}
@@ -297,6 +393,13 @@ export function ConversationScreen({
           </Pressable>
         </View>
       </View>
+
+      <SettingsSheet
+        visible={settingsVisible}
+        onClose={() => setSettingsVisible(false)}
+        controller={controller}
+        account={account}
+      />
     </SafeAreaView>
   );
 }
@@ -637,6 +740,38 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: "#1E4D42",
+  },
+  settingsButton: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  settingsButtonText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#1E4D42",
+  },
+  playbackRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  playbackChip: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: "#F2EFE8",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  playbackChipDisabled: {
+    opacity: 0.5,
+  },
+  playbackChipText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#1A2421",
+    fontVariant: ["tabular-nums"],
   },
   rescueToggleRow: {
     flexDirection: "row",
