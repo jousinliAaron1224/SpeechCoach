@@ -33,12 +33,26 @@ const USER_FACING_ERROR_MESSAGES: Record<
   TTS_FAILED: "語音播放串流暫時中斷，請再試一次。",
 };
 
+export interface SessionSoftLimit {
+  maxTurns: number;
+  maxDurationMs: number;
+}
+
+export const DEFAULT_SESSION_SOFT_LIMIT: SessionSoftLimit = {
+  maxTurns: 15,
+  maxDurationMs: 12 * 60_000,
+};
+
+const SOFT_LIMIT_MESSAGE =
+  "這場已經聊得很充實了！想收尾的話可以結束對話看看對話回顧，也可以繼續聊。";
+
 export interface CreateVoiceTurnSessionOptions {
   providers: VoiceProviders;
   onEvent: (event: GatewayToClientEvent) => void;
   systemPrompt?: string;
   voice?: VoiceOutputOptions;
   chineseRescueEnabled?: boolean;
+  softLimit?: SessionSoftLimit;
   now?: () => number;
   onInternalError?: (context: {
     turnId: string;
@@ -90,6 +104,23 @@ export function createVoiceTurnSession(
   let chineseRescueEnabled = options.chineseRescueEnabled ?? false;
   let latestRescueTurn: RescueTurnState | null = null;
   let auditionAbortController: AbortController | null = null;
+  const softLimit = options.softLimit ?? DEFAULT_SESSION_SOFT_LIMIT;
+  let completedTurnCount = 0;
+  let firstTurnStartedAt: number | null = null;
+  let softLimitNotified = false;
+
+  const notifySoftLimitIfReached = () => {
+    if (softLimitNotified || firstTurnStartedAt === null) return;
+    const reason =
+      completedTurnCount >= softLimit.maxTurns
+        ? "turns"
+        : now() - firstTurnStartedAt >= softLimit.maxDurationMs
+          ? "duration"
+          : null;
+    if (reason === null) return;
+    softLimitNotified = true;
+    onEvent({ type: "session.soft_limit", reason, message: SOFT_LIMIT_MESSAGE });
+  };
 
   const stopAudition = () => {
     auditionAbortController?.abort();
@@ -122,6 +153,7 @@ export function createVoiceTurnSession(
     async startTurn({ turnId, sampleRateHz }) {
       teardownActiveTurn();
       stopAudition();
+      firstTurnStartedAt ??= now();
 
       const abortController = new AbortController();
       let sttStream: SttStream;
@@ -448,6 +480,9 @@ export function createVoiceTurnSession(
           gatewayTtfaMs: Math.max(0, Math.round(effectiveFirstAudioAt - stopStartedAt)),
         },
       });
+
+      completedTurnCount += 1;
+      notifySoftLimitIfReached();
     },
 
     cancelTurn(turnId) {

@@ -371,6 +371,10 @@ export function createConversationController(
         }
         break;
       }
+      case "session.soft_limit": {
+        updateCore({ bannerMessage: event.message });
+        break;
+      }
       case "rescue.suggestions": {
         if (event.turnId !== activeTurnId) return;
         activeTurnId = null;

@@ -633,3 +633,35 @@ describe("Mobile Conversation Flow Seam: rescue card across a dropped connection
     expect(controller.getState().connectionStatus).toBe("disconnected");
   });
 });
+
+describe("Mobile Conversation Flow Seam: session soft limit", () => {
+  it("shows the gateway's gentle wrap-up nudge without blocking the next turn", async () => {
+    const harness = createFakeMobileHarness();
+    const controller = createConversationController({
+      transport: harness.transport,
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+    });
+    controller.connect();
+    harness.emitServerOpen();
+    harness.emitServerEvent({
+      type: "session.ready",
+      sessionId: "sess-1",
+      region: "ap-northeast-1",
+      providerMode: "live",
+    });
+
+    harness.emitServerEvent({
+      type: "session.soft_limit",
+      reason: "turns",
+      message: "這場已經聊得很充實了！",
+    });
+    expect(controller.getState().bannerMessage).toBe("這場已經聊得很充實了！");
+    expect(controller.getState().phase).toBe("idle");
+
+    await controller.onMicPressIn();
+    expect(controller.getState().phase).toBe("recording");
+    expect(controller.getState().bannerMessage).toBeNull();
+  });
+});

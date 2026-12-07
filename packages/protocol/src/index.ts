@@ -102,6 +102,12 @@ export type GatewayToClientEvent =
       metrics: ServerTurnMetrics;
     }
   | {
+      /** Friendly, non-blocking nudge that this session is a good length to wrap up. */
+      type: "session.soft_limit";
+      reason: "turns" | "duration";
+      message: string;
+    }
+  | {
       type: "rescue.suggestions";
       turnId: string;
       userText: string;
