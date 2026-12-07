@@ -170,3 +170,34 @@ create policy "tts-audio: read own" on storage.objects
     bucket_id = 'tts-audio'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
+
+-- ---------------------------------------------------------------------------
+-- Gateway-only helper: open a practice session and record the free-session usage atomically.
+-- The quota is recorded, never enforced (no paywall in the MVP), so it floors at 0.
+-- ---------------------------------------------------------------------------
+create function public.start_practice_session(
+  p_user_id uuid,
+  p_chinese_rescue_enabled boolean
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_session_id uuid;
+begin
+  insert into public.sessions (user_id, chinese_rescue_enabled)
+  values (p_user_id, p_chinese_rescue_enabled)
+  returning id into v_session_id;
+
+  update public.profiles
+  set free_sessions_remaining = greatest(free_sessions_remaining - 1, 0)
+  where id = p_user_id;
+
+  return v_session_id;
+end;
+$$;
+
+revoke execute on function public.start_practice_session(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.start_practice_session(uuid, boolean) to service_role;
