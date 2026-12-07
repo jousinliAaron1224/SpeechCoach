@@ -1,0 +1,29 @@
+{
+  "name": "@speechcoach/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "ios": "expo start --ios",
+    "android": "expo start --android",
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@siteed/expo-audio-studio": "^2.7.0",
+    "@speechcoach/protocol": "*",
+    "expo": "~53.0.0",
+    "expo-audio": "~0.4.5",
+    "expo-file-system": "~18.1.10",
+    "expo-status-bar": "~2.2.3",
+    "react": "19.0.0",
+    "react-native": "0.79.2"
+  },
+  "devDependencies": {
+    "@types/react": "~19.0.10",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "SpeechCoach",
+    "slug": "speechcoach",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.speechcoach.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "SpeechCoach 需要麥克風權限以進行即時英文口說練習。"
+      }
+    },
+    "android": {
+      "package": "app.speechcoach.mobile",
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "SpeechCoach 需要麥克風權限以進行即時英文口說練習。"
+        }
+      ],
+      [
+        "@siteed/expo-audio-studio",
+        {
+          "enablePhoneStateHandling": false
+        }
+      ]
+    ]
+  }
+}

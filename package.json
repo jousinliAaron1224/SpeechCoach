@@ -1,0 +1,18 @@
+{
+  "name": "speechcoach",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:gateway": "npm --workspace @speechcoach/gateway run dev",
+    "dev:mobile": "npm --workspace @speechcoach/mobile run start",
+    "typecheck": "npm --workspace @speechcoach/protocol run typecheck && npm --workspace @speechcoach/gateway run typecheck && npm --workspace @speechcoach/mobile run typecheck",
+    "test": "npm --workspace @speechcoach/gateway run test && npm --workspace @speechcoach/mobile run test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

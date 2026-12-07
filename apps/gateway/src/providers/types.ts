@@ -1,0 +1,52 @@
+export interface SttStream {
+  sendAudio(pcmChunk: Uint8Array): void;
+  finalize(): Promise<string>;
+  close(): void;
+}
+
+export interface SttStreamOptions {
+  sampleRateHz: number;
+  onInterimTranscript: (previewText: string) => void;
+  onError: (error: Error) => void;
+}
+
+export interface SttProvider {
+  openStream(options: SttStreamOptions): Promise<SttStream>;
+}
+
+export interface ConversationMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface LlmStreamInput {
+  systemPrompt: string;
+  messages: readonly ConversationMessage[];
+  signal: AbortSignal;
+}
+
+export interface LlmProvider {
+  streamReply(input: LlmStreamInput): AsyncIterable<string>;
+}
+
+export interface TtsAudioChunk {
+  pcmBytes: Uint8Array;
+  sampleRateHz: number;
+}
+
+export interface TtsSynthesizeInput {
+  text: string;
+  voiceId?: string;
+  speakingRate?: number;
+  signal: AbortSignal;
+}
+
+export interface TtsProvider {
+  synthesizeStream(input: TtsSynthesizeInput): AsyncIterable<TtsAudioChunk>;
+}
+
+export interface VoiceProviders {
+  stt: SttProvider;
+  llm: LlmProvider;
+  tts: TtsProvider;
+}

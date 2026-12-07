@@ -1,0 +1,31 @@
+# SpeechCoach Voice Gateway - APAC Low-Latency Deployment (Tokyo / Singapore)
+app = "speechcoach-voice-gateway"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8787"
+  HOST = "0.0.0.0"
+  GATEWAY_REGION = "ap-northeast-1"
+  INWORLD_TTS_MODEL = "inworld-tts-2-flash"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    hard_limit = 250
+    soft_limit = 200
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "5s"
+    method = "GET"
+    path = "/health"

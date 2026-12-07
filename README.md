@@ -1,0 +1,34 @@
+# SpeechCoach
+
+專為中文母語職場人士打造的低壓力、極低延遲回合制 AI 英文口說練習 App（iOS / Android）。
+
+## 專案架構
+
+- `packages/protocol`：行動端與後端閘道共用的 WebSocket 事件契約、PCM16 ↔ WAV 音訊封裝與 Base64 工具（不含任何機密金鑰）。
+- `apps/gateway`：Node.js + TypeScript 串流語音閘道（部署目標亞太區 `nrt` 東京／`sin` 新加坡），封裝可替換的 AI Provider Adapter：
+  - **STT**：Deepgram Nova-3 Multilingual（`wss://api.deepgram.com/v1/listen?model=nova-3&language=multi`）
+  - **LLM**：Gemini 2.5 Flash（`thinkingBudget: 0` 關閉思考模式）或 GPT-4o-mini 極速串流 + 標點句級切分（Sentence-level Chunking）
+  - **TTS**：Inworld Realtime TTS-2（`inworld-tts-2-flash` / `inworld-tts-2` NDJSON `LINEAR16` 串流合成）
+- `apps/mobile`：React Native (Expo) + TypeScript 原生行動端，支援「按住說話」與「點擊開始／點擊結束」雙手勢（思考停頓絕不搶話打斷）、邊收邊播音訊佇列與端到端 TTFA（Time-to-First-Audio）即時指標記錄。
+
+## 本機快速啟動
+
+1. 複製環境變數範本（未填入外部 API 金鑰時預設以 `AI_PROVIDER_MODE=mock` 啟動本機串流模擬模式，可直接體驗完整語音互動與播放流程；填入 Deepgram、Gemini/OpenAI 與 Inworld 金鑰並設為 `AI_PROVIDER_MODE=live` 即可切換真實串流模型）：
+   ```bash
+   cp .env.example .env
+   ```
+2. 啟動後端語音閘道（預設監聽 `http://localhost:8787` 與 `ws://localhost:8787/ws`）：
+   ```bash
+   npm run dev:gateway
+   ```
+3. 啟動 Expo 行動端：
+   ```bash
+   npm run dev:mobile
+   ```
+
+## 型別檢查與自動化測試
+
+```bash
+npm run typecheck
+npm test
+```
