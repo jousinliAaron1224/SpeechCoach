@@ -1,9 +1,9 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { colors, radii, sizes, spacing, typography } from "../theme";
+import { colors, iconSizes, radii, sizes, spacing, typography } from "../theme";
 
-const MIC_ICON_SIZE = 22;
+const MIC_ICON_SIZE = iconSizes.xl;
 
 /**
  * Empty-state invitation: a warm, tonal card (no outline) with a single line.

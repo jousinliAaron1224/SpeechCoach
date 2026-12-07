@@ -47,6 +47,8 @@ import { playHaptic } from "../ui/haptics";
 import {
   colors,
   hitSlopFor,
+  iconSizes,
+  opacities,
   radii,
   sizes,
   spacing,
@@ -572,15 +574,15 @@ function SecondaryButton({
 }
 
 /** Keeps the sheet readable on tablets and in wide web previews. */
-const SHEET_MAX_WIDTH = 560;
+const SHEET_MAX_WIDTH = sizes.sheetMaxWidth;
 const SEGMENT_TRACK_PADDING = spacing.xs;
 /** Comfortable height for rows, fields and main buttons; never under the touch minimum. */
 const CONTROL_HEIGHT = Math.max(48, sizes.minTouchTarget);
-const CLOSE_ICON_SIZE = 20;
-const CHECK_ICON_SIZE = 20;
-const SECTION_ICON_SIZE = 18;
-const IDENTITY_ICON_SIZE = 28;
-const NOTICE_ICON_SIZE = 16;
+const CLOSE_ICON_SIZE = iconSizes.lg;
+const CHECK_ICON_SIZE = iconSizes.lg;
+const SECTION_ICON_SIZE = iconSizes.md;
+const IDENTITY_ICON_SIZE = iconSizes.xxl;
+const NOTICE_ICON_SIZE = iconSizes.sm;
 
 const styles = StyleSheet.create({
   backdrop: {
@@ -620,10 +622,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   pressed: {
-    opacity: 0.72,
+    opacity: opacities.pressed,
   },
   disabled: {
-    opacity: 0.5,
+    opacity: opacities.disabled,
   },
   untouchable: {
     pointerEvents: "none",

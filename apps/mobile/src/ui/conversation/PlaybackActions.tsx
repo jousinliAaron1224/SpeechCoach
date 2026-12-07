@@ -7,7 +7,7 @@ import Animated, {
   useAnimatedStyle,
 } from "react-native-reanimated";
 import { playHaptic } from "../haptics";
-import { colors, radii, sizes, spacing, typography } from "../theme";
+import { colors, iconSizes, radii, sizes, spacing, typography } from "../theme";
 import { formatSpeedLabel } from "./conversationLogic";
 import { SoftPressable } from "./SoftPressable";
 import { useFadeProgress } from "./useFadeProgress";
@@ -23,7 +23,7 @@ export interface PlaybackActionsProps {
   onSelectTtsSpeed: (speed: TtsSpeed) => void;
 }
 
-const ICON_SIZE = 16;
+const ICON_SIZE = iconSizes.sm;
 const DISABLED_OPACITY = 0.5;
 
 /**

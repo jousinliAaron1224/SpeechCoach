@@ -28,9 +28,9 @@ const USER_FACING_ERROR_MESSAGES: Record<
   Extract<VoiceErrorCode, "STT_FAILED" | "LLM_FAILED" | "TTS_FAILED">,
   string
 > = {
-  STT_FAILED: "語音辨識連線暫時不穩，請再試一次。",
+  STT_FAILED: "剛剛沒聽清楚，請再說一次。",
   LLM_FAILED: "AI 夥伴目前連線較忙，請稍後再試一次。",
-  TTS_FAILED: "語音播放串流暫時中斷，請再試一次。",
+  TTS_FAILED: "聲音暫時播不出來，請再試一次。",
 };
 
 export interface SessionSoftLimit {
@@ -44,7 +44,7 @@ export const DEFAULT_SESSION_SOFT_LIMIT: SessionSoftLimit = {
 };
 
 const SOFT_LIMIT_MESSAGE =
-  "這場已經聊得很充實了！想收尾的話可以結束對話看看對話回顧，也可以繼續聊。";
+  "這場已經聊得很充實了，想休息的話隨時可以停下來。";
 
 export interface CreateVoiceTurnSessionOptions {
   providers: VoiceProviders;

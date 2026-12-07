@@ -17,7 +17,16 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import type { ConversationPhase } from "../../session/createConversationController";
-import { colors, effects, elevation, radii, sizes, spacing, springs } from "../theme";
+import {
+  colors,
+  effects,
+  elevation,
+  iconSizes,
+  radii,
+  sizes,
+  spacing,
+  springs,
+} from "../theme";
 import { MicWaveform } from "./MicWaveform";
 import { ThinkingDots } from "./ThinkingDots";
 import { VOICE_GESTURE_THRESHOLDS } from "./useVoiceGesture";
@@ -34,7 +43,7 @@ const MIC_SIZE = sizes.micButton;
 const HALO_ROOM = spacing.lg;
 export const MIC_STAGE_SIZE = MIC_SIZE + HALO_ROOM * 2;
 
-const ICON_SIZE = 32;
+const ICON_SIZE = iconSizes.mic;
 const LOCK_BADGE_SIZE = spacing.xxl - spacing.xs;
 
 // Listening ring: a thin rim at silence, out to the edge of the stage when loud.
@@ -58,6 +67,8 @@ const PULSE_REST_OPACITY = 0.12;
 const PULSE_GLOW = 0.16;
 
 const HOLD_SCALE = 1.08;
+/** How far the inner ring layer travels compared with the outer one. */
+const INNER_RING_REACH = 0.5;
 const TAP_SCALE = 0.95;
 /** How far the mic drifts after the finger while swiping. */
 const FOLLOW_DISTANCE = spacing.md;
@@ -179,12 +190,24 @@ export const MicButton = memo(function MicButton({
       transform: [{ scale: 1 + (reach - 1) * ringOpen.value }],
     };
   });
+  // Inner layer of the double ring: follows the same loudness with half the reach
+  const innerRingStyle = useAnimatedStyle(() => {
+    const reach =
+      RING_REST_SCALE +
+      (RING_MAX_SCALE - RING_REST_SCALE) * INNER_RING_REACH * level.value;
+    return {
+      opacity: ringOpen.value * (1 - cancelArmed.value),
+      transform: [{ scale: 1 + (reach - 1) * ringOpen.value }],
+    };
+  });
   const ringCalmStyle = useAnimatedStyle(() => ({ opacity: 1 - cancelArmed.value }));
   const ringDangerStyle = useAnimatedStyle(() => ({ opacity: cancelArmed.value }));
 
   const faceStyle = useAnimatedStyle(() => {
     const held = session.value === "holding" || session.value === "cancelArmed";
-    const scale = held ? HOLD_SCALE : session.value === "tapping" ? TAP_SCALE : 1;
+    // Expanded for the whole recording (held, locked hands-free, or tap mode), not only under a finger
+    const scale =
+      held || listening.value ? HOLD_SCALE : session.value === "tapping" ? TAP_SCALE : 1;
     return {
       backgroundColor: withTiming(restFill, FADE_FAST),
       transform: [
@@ -218,6 +241,10 @@ export const MicButton = memo(function MicButton({
         <Animated.View style={[styles.behind, ringStyle]}>
           <Animated.View style={[styles.disc, styles.ring, ringCalmStyle]} />
           <Animated.View style={[styles.disc, styles.ringDanger, ringDangerStyle]} />
+        </Animated.View>
+
+        <Animated.View style={[styles.behind, innerRingStyle]}>
+          <View style={[styles.disc, styles.ring]} />
         </Animated.View>
 
         <GestureDetector gesture={gesture} touchAction="none" userSelect="none">

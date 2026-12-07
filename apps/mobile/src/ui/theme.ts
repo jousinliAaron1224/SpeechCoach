@@ -72,6 +72,26 @@ export const sizes = {
   swipeCancelDistance: 72,
   /** Finger travel upward that locks a recording hands-free. */
   swipeLockDistance: 56,
+  /** Widest a bottom sheet grows on tablets and the web. */
+  sheetMaxWidth: 640,
+} as const;
+
+/** Icon sizes; pick the step that matches the text or control the icon sits with. */
+export const iconSizes = {
+  xs: 14,
+  sm: 16,
+  md: 18,
+  lg: 20,
+  xl: 22,
+  xxl: 28,
+  /** Glyph inside the round microphone button. */
+  mic: 32,
+} as const;
+
+/** Opacity feedback shared by every pressable surface. */
+export const opacities = {
+  pressed: 0.72,
+  disabled: 0.5,
 } as const;
 
 /**

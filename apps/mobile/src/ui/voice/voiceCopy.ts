@@ -1,7 +1,7 @@
 /**
  * Words the voice dock speaks for itself (Traditional Chinese): what a screen reader
- * announces for the mic, the swipe hints, and the mode switch. The visible label and
- * hint under the mic come from the conversation, not from here.
+ * announces for the mic, the swipe hints, and the mode switch. The one visible line
+ * under the mic comes from the conversation, not from here.
  *
  * Plain TypeScript without React Native imports so the wording can be unit tested.
  */

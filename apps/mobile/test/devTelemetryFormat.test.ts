@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DevTurnTelemetry } from "../../session/createConversationController";
+import type { DevTurnTelemetry } from "../src/session/createConversationController";
 import {
   buildTurnTimingRows,
   formatMs,
@@ -7,7 +7,7 @@ import {
   formatProviderMode,
   isWithinTtfaBudget,
   shortTurnId,
-} from "./devTelemetryFormat";
+} from "../src/ui/dev/devTelemetryFormat";
 
 describe("formatMs / formatMsCell", () => {
   it("rounds measured values", () => {

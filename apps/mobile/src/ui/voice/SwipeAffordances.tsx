@@ -15,13 +15,13 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { colors, radii, spacing, typography } from "../theme";
+import { colors, iconSizes, radii, spacing, typography } from "../theme";
 import { VOICE_GESTURE_THRESHOLDS } from "./useVoiceGesture";
 import { voiceCopy } from "./voiceCopy";
 import { swipeProgress, type VoiceGestureSession } from "./voiceGestureZones";
 import { FADE_FAST, type ReadableValue } from "./voiceMotion";
 
-const HINT_ICON_SIZE = 16;
+const HINT_ICON_SIZE = iconSizes.sm;
 /** The hints drift a little with the finger, as if being pulled along. */
 const NUDGE_DISTANCE = spacing.sm;
 

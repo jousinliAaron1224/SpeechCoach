@@ -28,10 +28,6 @@ export function formatProviderMode(mode: "live" | "mock" | null): string {
   return MISSING;
 }
 
-export function formatConnectionStatus(status: ConnectionStatus): string {
-  return status;
-}
-
 export function isWithinTtfaBudget(value: number | null | undefined): boolean {
   return isMeasured(value) && value < TTFA_BUDGET_MS;
 }

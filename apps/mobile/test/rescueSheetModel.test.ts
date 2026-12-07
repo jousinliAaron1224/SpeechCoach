@@ -3,7 +3,7 @@ import {
   rescueSheetDragOffset,
   rescueSheetMaxHeight,
   shouldDismissRescueSheet,
-} from "./rescueSheetModel";
+} from "../src/ui/rescue/rescueSheetModel";
 
 describe("rescueSheetMaxHeight", () => {
   it("lets the sheet take half of a normal phone window", () => {

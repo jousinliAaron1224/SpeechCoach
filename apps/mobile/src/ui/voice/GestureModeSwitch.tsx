@@ -2,7 +2,7 @@
  * Low-key switch between "hold to talk" and "tap to talk".
  *
  * It used to be a full-width bar above the mic; here it is a small tonal pill under
- * the hint so the stage belongs to the conversation and the mic. The choice is a
+ * the mic's label so the stage belongs to the conversation and the mic. The choice is a
  * preference, so it stays reachable (also for people who cannot hold and drag), but
  * it steps back while a turn is in progress, when it cannot be changed anyway.
  */

@@ -266,6 +266,8 @@ export function createConversationController(
   let speechStoppedAtMs: number | null = null;
   let serverCompletedTurnId: string | null = null;
   let playbackActiveTurnId: string | null = null;
+  /** A reply the user cut short while its audio was still arriving. */
+  let mutedReplyTurnId: string | null = null;
   /** The reply whose first audio has already started, so its start is only marked once. */
   let replyStartedTurnId: string | null = null;
   /** Turns the user threw away on this connection; the gateway may still mention them. */
@@ -476,10 +478,36 @@ export function createConversationController(
     });
   };
 
+  /**
+   * One press on the microphone while something is playing cuts it short. For an AI reply
+   * the rest of its audio is skipped but still kept, so the reply can be replayed in full;
+   * the turn itself finishes normally on the gateway. Returns whether anything was stopped.
+   */
+  const interruptPlayback = (): boolean => {
+    if (core.phase !== "playing") return false;
+    if (activeReplayId !== null) {
+      stopReplay();
+      return true;
+    }
+    const turnId = playbackActiveTurnId ?? activeTurnId;
+    player.stopAll();
+    playbackActiveTurnId = null;
+    if (turnId === null || serverCompletedTurnId === turnId) {
+      activeTurnId = null;
+      updateCore({ phase: "idle" });
+    } else {
+      // The gateway is still finishing this reply; a new turn can start once it has
+      mutedReplyTurnId = turnId;
+      updateCore({ phase: "processing" });
+    }
+    return true;
+  };
+
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
     if (core.connectionStatus !== "connected" || core.phase !== "idle") {
       return;
     }
+    mutedReplyTurnId = null;
     stopAudition();
     turnCounter += 1;
     const turnId = `turn-${turnCounter}`;
@@ -696,7 +724,6 @@ export function createConversationController(
         break;
       }
       case "assistant.audio.chunk": {
-        playbackActiveTurnId = event.turnId;
         if (incomingReplyAudio?.turnId !== event.turnId) {
           incomingReplyAudio = { turnId: event.turnId, chunks: [] };
         }
@@ -704,6 +731,9 @@ export function createConversationController(
           pcmBase64: event.pcmBase64,
           sampleRateHz: event.sampleRateHz,
         });
+        // The user cut this reply short: keep its audio for replay, play no more of it
+        if (mutedReplyTurnId === event.turnId) break;
+        playbackActiveTurnId = event.turnId;
         player.enqueueChunk({
           turnId: event.turnId,
           pcmBase64: event.pcmBase64,
@@ -765,6 +795,9 @@ export function createConversationController(
           text: event.assistantText,
           isStreaming: false,
         });
+        if (mutedReplyTurnId === event.turnId) {
+          mutedReplyTurnId = null;
+        }
         if (playbackActiveTurnId !== event.turnId) {
           activeTurnId = null;
           updateCore({ phase: "idle" });
@@ -927,6 +960,7 @@ export function createConversationController(
 
     async onMicPressIn() {
       if (core.gestureMode !== "hold") return;
+      if (interruptPlayback()) return;
       await beginRecordingTurn("hold");
     },
 
@@ -942,6 +976,7 @@ export function createConversationController(
         return;
       }
       if (core.gestureMode !== "tap") return;
+      if (interruptPlayback()) return;
       if (core.phase === "idle") {
         await beginRecordingTurn("tap");
       } else if (core.phase === "recording") {

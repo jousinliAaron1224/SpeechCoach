@@ -12,11 +12,18 @@ import {
 } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { DevTelemetryState } from "../../session/createConversationController";
-import { colors, elevation, hitSlopFor, radii, sizes, spacing } from "../theme";
+import {
+  colors,
+  elevation,
+  hitSlopFor,
+  iconSizes,
+  radii,
+  sizes,
+  spacing,
+} from "../theme";
 import {
   TURN_TIMING_COLUMNS,
   buildTurnTimingRows,
-  formatConnectionStatus,
   formatMs,
   formatProviderMode,
   isWithinTtfaBudget,
@@ -37,7 +44,7 @@ export interface DevTelemetryHudProps {
   topOffset?: number;
 }
 
-const ICON_SIZE = 16;
+const ICON_SIZE = iconSizes.sm;
 const HEADER_ICON_BOX = 28;
 const FONT_SIZE = 11;
 const LINE_HEIGHT = 16;
@@ -139,7 +146,7 @@ export function DevTelemetryHud({
               />
               <Fact
                 label="conn"
-                value={formatConnectionStatus(telemetry.connectionStatus)}
+                value={telemetry.connectionStatus}
                 valueStyle={
                   telemetry.connectionStatus === "connected"
                     ? styles.valueGood

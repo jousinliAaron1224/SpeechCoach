@@ -16,7 +16,16 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { colors, effects, radii, sizes, spacing, typography } from "../theme";
+import {
+  colors,
+  effects,
+  iconSizes,
+  opacities,
+  radii,
+  sizes,
+  spacing,
+  typography,
+} from "../theme";
 
 export interface RescueSuggestionCardProps {
   suggestion: RescueSuggestion;
@@ -130,19 +139,13 @@ function AuditionButton({
           <Ionicons name="stop" size={STOP_ICON_SIZE} color={colors.onBrand} />
         </Animated.View>
       </Animated.View>
-      <Text
-        numberOfLines={1}
-        style={[styles.auditionCaption, isAuditioning && styles.auditionCaptionPlaying]}
-      >
-        {isAuditioning ? "播放中" : "試聽"}
-      </Text>
     </Pressable>
   );
 }
 
-const CHIP_ICON_SIZE = 14;
-const SPEAKER_ICON_SIZE = 22;
-const STOP_ICON_SIZE = 18;
+const CHIP_ICON_SIZE = iconSizes.xs;
+const SPEAKER_ICON_SIZE = iconSizes.xl;
+const STOP_ICON_SIZE = iconSizes.md;
 
 const styles = StyleSheet.create({
   card: {
@@ -204,7 +207,7 @@ const styles = StyleSheet.create({
     gap: spacing.xxs,
   },
   pressed: {
-    opacity: 0.72,
+    opacity: opacities.pressed,
   },
   auditionCircle: {
     width: sizes.minTouchTarget,
@@ -221,12 +224,5 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: "center",
     justifyContent: "center",
-  },
-  auditionCaption: {
-    ...typography.labelSmall,
-    color: colors.inkSecondary,
-  },
-  auditionCaptionPlaying: {
-    color: colors.brandPrimary,
   },
 });

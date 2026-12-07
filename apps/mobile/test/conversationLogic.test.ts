@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatBubbleMessage } from "../../session/createConversationController";
+import type { ChatBubbleMessage } from "../src/session/createConversationController";
 import {
   INITIAL_SCROLL_PIN_STATE,
   PINNED_TO_END_THRESHOLD,
@@ -13,7 +13,7 @@ import {
   pickNotice,
   shouldShowDraftBubble,
   shouldShowThinkingBubble,
-} from "./conversationLogic";
+} from "../src/ui/conversation/conversationLogic";
 
 function message(
   turn: number,

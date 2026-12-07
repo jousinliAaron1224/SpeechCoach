@@ -66,7 +66,7 @@ describe("Voice Turn Pipeline Seam: per-session soft limit", () => {
     expect(h.events.at(-1)).toEqual({
       type: "session.soft_limit",
       reason: "turns",
-      message: expect.stringContaining("對話回顧"),
+      message: expect.stringContaining("聊得很充實"),
     });
 
     // Soft limit: the user can keep going, and is not nudged again

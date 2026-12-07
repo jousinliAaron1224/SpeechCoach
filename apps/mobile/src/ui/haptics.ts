@@ -26,8 +26,10 @@ function run(cue: InterfaceHapticCue): Promise<void> {
     case "turnSent":
       return Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     case "enteredCancelZone":
-    case "recordingCancelled":
       return Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    case "recordingCancelled":
+      // The finger already felt the warning when it entered the cancel zone
+      return Promise.resolve();
     case "recordingLocked":
       return Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
     case "replyAudioStarted":

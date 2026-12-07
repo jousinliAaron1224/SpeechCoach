@@ -7,6 +7,7 @@ import {
   colors,
   effects,
   elevation,
+  iconSizes,
   radii,
   sizes,
   spacing,
@@ -23,7 +24,7 @@ export interface NoticeBannerProps {
   onRetryConnection: () => void;
 }
 
-const ICON_SIZE = 18;
+const ICON_SIZE = iconSizes.md;
 
 /**
  * A gentle floating notice in warm gold: never alarm red, never technical wording.

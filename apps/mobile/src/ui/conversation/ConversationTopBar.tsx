@@ -20,7 +20,15 @@ import Animated, {
   useAnimatedStyle,
 } from "react-native-reanimated";
 import { playHaptic } from "../haptics";
-import { colors, elevation, radii, sizes, spacing, typography } from "../theme";
+import {
+  colors,
+  elevation,
+  iconSizes,
+  radii,
+  sizes,
+  spacing,
+  typography,
+} from "../theme";
 import {
   createTapSequenceDetector,
   pickBarMaterial,
@@ -46,8 +54,8 @@ export interface ConversationTopBarProps {
   onLayoutHeight?: (height: number) => void;
 }
 
-const ICON_SIZE = 20;
-const TOGGLE_ICON_SIZE = 16;
+const ICON_SIZE = iconSizes.lg;
+const TOGGLE_ICON_SIZE = iconSizes.sm;
 const BLUR_INTENSITY = 40;
 /** Keeps the warm paper tone on top of the neutral system blur. */
 const BLUR_TINT_OPACITY = 0.5;

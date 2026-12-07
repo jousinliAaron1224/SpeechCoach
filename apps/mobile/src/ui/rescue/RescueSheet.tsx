@@ -38,6 +38,8 @@ import {
   effects,
   elevation,
   hitSlopFor,
+  iconSizes,
+  opacities,
   radii,
   sizes,
   spacing,
@@ -343,7 +345,7 @@ function useDismissDrag({
 }
 
 /** Keeps the sheet readable on tablets and in wide web previews. */
-const SHEET_MAX_WIDTH = 640;
+const SHEET_MAX_WIDTH = sizes.sheetMaxWidth;
 /** Hidden extension below the sheet, so a spring overshoot never uncovers a gap. */
 const OVERSHOOT_SKIRT = spacing.lg;
 /** Room above the sheet, inside the clip, for its soft shadow. */
@@ -356,7 +358,7 @@ const LIST_FADE_HEIGHT = spacing.lg;
 const DRAG_ACTIVATION_DISTANCE = 10;
 const HANDLE_WIDTH = spacing.xxxl;
 const HANDLE_HEIGHT = spacing.xs;
-const CLOSE_ICON_SIZE = 20;
+const CLOSE_ICON_SIZE = iconSizes.lg;
 
 const styles = StyleSheet.create({
   anchor: {
@@ -420,7 +422,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   pressed: {
-    opacity: 0.72,
+    opacity: opacities.pressed,
   },
   body: {
     flexShrink: 1,

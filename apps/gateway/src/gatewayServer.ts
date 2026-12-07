@@ -259,7 +259,7 @@ export function attachGatewayConnection(
         sendEvent({
           type: "turn.error",
           code: "INVALID_MESSAGE",
-          message: "無法解析客戶端訊息格式。",
+          message: "發生了一點問題，請再試一次。",
           recoverable: true,
         });
         return;

@@ -979,7 +979,7 @@ describe("Mobile Conversation Flow Seam: replay keeps the last complete reply", 
       type: "turn.error",
       turnId: second,
       code: "TTS_FAILED",
-      message: "語音播放串流暫時中斷，請再試一次。",
+      message: "聲音暫時播不出來，請再試一次。",
       recoverable: true,
     });
 
@@ -2213,5 +2213,77 @@ describe("Mobile Conversation Flow Seam: a turn never outlives what it depends o
     // Asking to retry by hand does not cut it either
     controller.retryConnection();
     expect(controller.getState().isReplayingLastReply).toBe(true);
+  });
+});
+
+describe("Mobile Conversation Flow Seam: interrupting the AI reply", () => {
+  it("lets a press on the microphone cut the AI reply short, so the user can speak again right away", async () => {
+    const { harness, controller } = createConnectedStage();
+
+    await controller.onMicPressIn();
+    const turnId = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    emitReplyAudio(harness, turnId);
+    emitTurnCompleted(harness, turnId);
+    expect(controller.getState().phase).toBe("playing");
+
+    // One press while the reply plays stops it; it does not start a recording by itself
+    await controller.onMicPressIn();
+    expect(controller.getState().phase).toBe("idle");
+    expect(harness.sentMessages.filter((m) => m.type === "turn.start")).toHaveLength(1);
+    await controller.onMicPressOut();
+    expect(controller.getState().phase).toBe("idle");
+
+    // The reply stays on screen and can still be replayed in full
+    expect(controller.getState().messages.at(-1)).toMatchObject({
+      role: "assistant",
+      text: "Sure.",
+    });
+    expect(controller.getState().canReplayLastReply).toBe(true);
+    expect(harness.playedChunks).toEqual([]);
+
+    // The next press starts a new turn as usual
+    await controller.onMicPressIn();
+    expect(controller.getState().phase).toBe("recording");
+  });
+
+  it("stays quiet for the rest of an interrupted reply that is still arriving, then frees the microphone", async () => {
+    const { harness, controller } = createConnectedStage();
+    controller.setGestureMode("tap");
+
+    await controller.onMicTap();
+    const turnId = harness.latestStartedTurnId();
+    await controller.onMicTap();
+    emitReplyAudio(harness, turnId, "Zmlyc3Q=", 0);
+    expect(controller.getState().phase).toBe("playing");
+
+    await controller.onMicTap();
+    // The gateway is still finishing this reply: nothing more is played, and no new turn starts yet
+    expect(controller.getState().phase).toBe("processing");
+    emitReplyAudio(harness, turnId, "c2Vjb25k", 1);
+    expect(harness.playedChunks).toEqual([]);
+    expect(controller.getState().phase).toBe("processing");
+
+    emitTurnCompleted(harness, turnId);
+    expect(controller.getState().phase).toBe("idle");
+
+    // Replaying afterwards plays the whole reply, including the part that was skipped
+    controller.replayLastReply();
+    expect(harness.playedChunks.map((chunk) => chunk.pcmBase64)).toEqual([
+      "Zmlyc3Q=",
+      "c2Vjb25k",
+    ]);
+  });
+
+  it("stops a replay with one press on the microphone", async () => {
+    const { harness, controller } = createConnectedStage();
+    await completeSpokenTurn(harness, controller);
+
+    controller.replayLastReply();
+    expect(controller.getState().isReplayingLastReply).toBe(true);
+    await controller.onMicPressIn();
+    expect(controller.getState().isReplayingLastReply).toBe(false);
+    expect(controller.getState().phase).toBe("idle");
+    expect(harness.sentMessages.filter((m) => m.type === "turn.start")).toHaveLength(1);
   });
 });
