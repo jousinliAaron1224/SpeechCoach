@@ -460,10 +460,17 @@ export function createVoiceTurnSession(
     },
 
     async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {
+      // Every request is answered with rescue.audio.completed (unless a newer
+      // audition or turn superseded it), so the client never waits forever.
       const rescueTurn = latestRescueTurn;
-      if (!rescueTurn || rescueTurn.turnId !== turnId) return;
-      const suggestion = rescueTurn.suggestions[suggestionIndex];
-      if (!suggestion) return;
+      const suggestion =
+        rescueTurn?.turnId === turnId
+          ? rescueTurn.suggestions[suggestionIndex]
+          : undefined;
+      if (!rescueTurn || !suggestion) {
+        onEvent({ type: "rescue.audio.completed", requestId });
+        return;
+      }
 
       stopAudition();
       const abortController = new AbortController();
@@ -496,14 +503,14 @@ export function createVoiceTurnSession(
           }
         } catch (err) {
           if (abortController.signal.aborted) return;
-          if (auditionAbortController === abortController) {
-            auditionAbortController = null;
-          }
-          emitRecoverableFailure(turnId, "TTS_FAILED", err);
-          return;
+          // A failed preview is not a failed turn: finish quietly, cache nothing.
+          onInternalError?.({ turnId, code: "TTS_FAILED", error: err });
+          synthesized.length = 0;
         }
         if (abortController.signal.aborted) return;
-        rescueTurn.auditionAudioCache.set(suggestionIndex, synthesized);
+        if (synthesized.length > 0) {
+          rescueTurn.auditionAudioCache.set(suggestionIndex, synthesized);
+        }
       }
 
       if (auditionAbortController === abortController) {

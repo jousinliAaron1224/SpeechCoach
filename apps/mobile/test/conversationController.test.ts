@@ -380,7 +380,7 @@ describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
       suggestions: SUGGESTIONS,
       auditioningIndex: null,
     });
-    expect(state.micLabel).toBe("按住跟著唸，接續對話");
+    expect(state.micLabel).toBe("按住跟著唸這句接續對話");
     // The Chinese utterance stays visible as the user's own bubble, with no AI reply
     expect(state.messages).toEqual([
       {
@@ -586,5 +586,50 @@ describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
     ].join(" ");
     expect(copy).not.toMatch(/初學|程度|錯誤|中式英文|新手|等級/);
     expect(state.chineseRescueLabel).toBe("即時切中文求救");
+  });
+});
+
+describe("Mobile Conversation Flow Seam: rescue card across a dropped connection", () => {
+  it("closes the card when the connection drops, since a new session cannot play its previews", async () => {
+    let closeListener: (() => void) | null = null;
+    const harness = createFakeMobileHarness();
+    const controller = createConversationController({
+      transport: {
+        connect(handlers) {
+          closeListener = handlers.onClose;
+          return harness.transport.connect(handlers);
+        },
+      },
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+    });
+    controller.connect();
+    harness.emitServerOpen();
+    harness.emitServerEvent({
+      type: "session.ready",
+      sessionId: "sess-1",
+      region: "ap-northeast-1",
+      providerMode: "live",
+    });
+    await controller.onMicPressIn();
+    const turnId = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId,
+      userText: "延後上線怎麼說",
+      suggestions: [
+        { english: "Let's push it back.", chineseMeaning: "我們延後吧" },
+        { english: "Can we delay it?", chineseMeaning: "可以延後嗎" },
+      ],
+    });
+    controller.auditionRescueSuggestion(0);
+    expect(controller.getState().rescueCard?.auditioningIndex).toBe(0);
+
+    (closeListener as (() => void) | null)?.();
+
+    expect(controller.getState().rescueCard).toBeNull();
+    expect(controller.getState().connectionStatus).toBe("disconnected");
   });
 });

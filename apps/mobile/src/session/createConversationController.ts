@@ -456,6 +456,8 @@ export function createConversationController(
           updateCore({
             connectionStatus: "disconnected",
             phase: "idle",
+            // A new gateway session cannot audition the old suggestions
+            rescue: null,
           });
         },
       });
@@ -615,7 +617,7 @@ function resolveMicCopy(
     case "idle":
       if (hasRescueCard) {
         return {
-          label: mode === "hold" ? "按住跟著唸，接續對話" : "點擊開始跟著唸，接續對話",
+          label: mode === "hold" ? "按住跟著唸這句接續對話" : "點擊開始跟著唸這句接續對話",
           hint: "挑一句順口的唸出來，對話就會自然接下去",
         };
       }

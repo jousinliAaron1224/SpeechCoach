@@ -303,7 +303,7 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
     });
     expect(h.ttsTexts).toEqual([sentence]);
 
-    // Unknown suggestion references are ignored quietly
+    // Unknown suggestion references finish immediately with no audio
     h.events.length = 0;
     await h.session.auditionRescueSuggestion({
       requestId: "aud-3",
@@ -315,7 +315,72 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
       turnId: "some-other-turn",
       suggestionIndex: 0,
     });
-    expect(h.events).toEqual([]);
+    expect(h.events).toEqual([
+      { type: "rescue.audio.completed", requestId: "aud-3" },
+      { type: "rescue.audio.completed", requestId: "aud-4" },
+    ]);
+  });
+
+  it("finishes a preview quietly when speech synthesis fails, without failing the turn", async () => {
+    const events: GatewayToClientEvent[] = [];
+    const internalErrors: string[] = [];
+    let ttsAttempts = 0;
+    const session = createVoiceTurnSession({
+      providers: {
+        stt: {
+          async openStream() {
+            return {
+              sendAudio() {},
+              async finalize() {
+                return "延後上線怎麼說";
+              },
+              close() {},
+            };
+          },
+        },
+        llm: {
+          async *streamReply() {
+            yield THREE_SUGGESTIONS;
+          },
+        },
+        tts: {
+          async *synthesizeStream(input) {
+            ttsAttempts += 1;
+            if (ttsAttempts === 1) throw new Error("tts down");
+            yield {
+              pcmBytes: new TextEncoder().encode(input.text),
+              sampleRateHz: 24_000,
+            };
+          },
+        },
+      },
+      chineseRescueEnabled: true,
+      onEvent: (event) => events.push(event),
+      onInternalError: ({ code }) => internalErrors.push(code),
+    });
+    await session.startTurn({ turnId: "turn-1", sampleRateHz: 16_000 });
+    await session.stopTurn({ turnId: "turn-1" });
+    events.length = 0;
+
+    await session.auditionRescueSuggestion({
+      requestId: "aud-1",
+      turnId: "turn-1",
+      suggestionIndex: 0,
+    });
+    expect(events).toEqual([{ type: "rescue.audio.completed", requestId: "aud-1" }]);
+    expect(internalErrors).toEqual(["TTS_FAILED"]);
+
+    // The failure was not cached: trying again plays the preview
+    events.length = 0;
+    await session.auditionRescueSuggestion({
+      requestId: "aud-2",
+      turnId: "turn-1",
+      suggestionIndex: 0,
+    });
+    expect(events.map((e) => e.type)).toEqual([
+      "rescue.audio.chunk",
+      "rescue.audio.completed",
+    ]);
   });
 
   it("honours the toggle over the WebSocket protocol (session.start default, session.update mid-session, rescue.audition) with the built-in mock providers", async () => {
