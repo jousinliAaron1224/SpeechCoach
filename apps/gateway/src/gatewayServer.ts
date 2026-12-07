@@ -82,11 +82,30 @@ export function attachGatewayConnection(
           if (parsed.sessionId && parsed.sessionId.trim().length > 0) {
             sessionId = parsed.sessionId.trim();
           }
+          if (parsed.chineseRescueEnabled !== undefined) {
+            session.setChineseRescueEnabled(parsed.chineseRescueEnabled);
+          }
           sendEvent({
             type: "session.ready",
             sessionId,
             region,
             providerMode,
+          });
+          break;
+        }
+        case "session.update": {
+          const enabled = parsed.chineseRescueEnabled;
+          // Queued so the switch applies in order with turn start/stop messages
+          controlQueue = controlQueue.then(() => {
+            session.setChineseRescueEnabled(enabled);
+          });
+          break;
+        }
+        case "rescue.audition": {
+          void session.auditionRescueSuggestion({
+            requestId: parsed.requestId,
+            turnId: parsed.turnId,
+            suggestionIndex: parsed.suggestionIndex,
           });
           break;
         }
@@ -261,7 +280,40 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
       if (msg.sessionId !== undefined && typeof msg.sessionId !== "string") {
         return null;
       }
-      return { type: "session.start", sessionId: msg.sessionId };
+      if (
+        msg.chineseRescueEnabled !== undefined &&
+        typeof msg.chineseRescueEnabled !== "boolean"
+      ) {
+        return null;
+      }
+      return {
+        type: "session.start",
+        sessionId: msg.sessionId,
+        chineseRescueEnabled: msg.chineseRescueEnabled,
+      };
+    case "session.update":
+      if (typeof msg.chineseRescueEnabled !== "boolean") {
+        return null;
+      }
+      return {
+        type: "session.update",
+        chineseRescueEnabled: msg.chineseRescueEnabled,
+      };
+    case "rescue.audition":
+      if (
+        typeof msg.requestId !== "string" ||
+        typeof msg.turnId !== "string" ||
+        typeof msg.suggestionIndex !== "number" ||
+        !Number.isInteger(msg.suggestionIndex)
+      ) {
+        return null;
+      }
+      return {
+        type: "rescue.audition",
+        requestId: msg.requestId,
+        turnId: msg.turnId,
+        suggestionIndex: msg.suggestionIndex,
+      };
     case "turn.start":
       if (
         typeof msg.turnId !== "string" ||

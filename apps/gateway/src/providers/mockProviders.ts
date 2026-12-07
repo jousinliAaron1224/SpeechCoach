@@ -5,12 +5,21 @@ import type {
   TtsProvider,
   VoiceProviders,
 } from "./types.js";
+import { RESCUE_SYSTEM_PROMPT } from "../pipeline/chineseRescue.js";
 
 const SAMPLE_USER_UTTERANCES = [
   "Hi, I want to practice giving a concise sprint update to my global team.",
   "Yesterday we resolved the payment API latency spike, and today we are rolling out the fix.",
   "Could you ask me a follow-up question like an engineering manager would?",
+  // Every 4th mock utterance switches to Chinese so the rescue flow can be tried offline
+  "I think we should… 那個，延後一個禮拜上線要怎麼說？",
 ];
+
+const SAMPLE_RESCUE_OUTPUT = [
+  "I think we should push the launch back by a week. ||| 我認為上線應該延後一週",
+  "Could we delay the release for one more week? ||| 我們可以再延後一週發布嗎",
+  "I'd suggest postponing the rollout a little. ||| 我建議稍微延後上線",
+].join("\n");
 
 const SAMPLE_COACH_REPLIES = [
   [
@@ -58,6 +67,11 @@ export function createMockVoiceProviders(): VoiceProviders {
 
   const llm: LlmProvider = {
     async *streamReply(input) {
+      if (input.systemPrompt === RESCUE_SYSTEM_PROMPT) {
+        await sleep(110, input.signal);
+        if (!input.signal.aborted) yield SAMPLE_RESCUE_OUTPUT;
+        return;
+      }
       const replyIdx =
         Math.max(0, Math.floor((input.messages.length - 1) / 2)) %
         SAMPLE_COACH_REPLIES.length;

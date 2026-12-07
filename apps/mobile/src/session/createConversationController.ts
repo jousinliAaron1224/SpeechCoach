@@ -2,6 +2,7 @@ import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
   RecordingGestureMode,
+  RescueSuggestion,
   ServerTurnMetrics,
 } from "@speechcoach/protocol";
 
@@ -14,6 +15,8 @@ export interface ChatBubbleMessage {
   role: "user" | "assistant";
   text: string;
   isStreaming: boolean;
+  /** The user switched to Chinese here and got expression suggestions instead of an AI reply. */
+  isRescueTurn?: boolean;
   ttfaMs?: number;
   gatewayMetrics?: ServerTurnMetrics;
 }
@@ -29,6 +32,16 @@ export interface ConversationViewState {
   messages: readonly ChatBubbleMessage[];
   lastTtfaMs: number | null;
   bannerMessage: string | null;
+  chineseRescueEnabled: boolean;
+  chineseRescueLabel: string;
+  rescueCard: RescueCardViewState | null;
+}
+
+export interface RescueCardViewState {
+  title: string;
+  suggestions: readonly RescueSuggestion[];
+  /** Index of the suggestion whose audio preview is requested or playing. */
+  auditioningIndex: number | null;
 }
 
 export interface GatewaySocketHandle {
@@ -71,6 +84,8 @@ export interface CreateConversationControllerOptions {
   recorder: StreamingAudioRecorder;
   player: StreamingAudioPlayer;
   now?: () => number;
+  /** Until profiles exist (Ticket 02), the switch starts on unless told otherwise. */
+  initialChineseRescueEnabled?: boolean;
   onTurnTtfaMeasured?: (telemetry: TurnTtfaTelemetry) => void;
 }
 
@@ -82,6 +97,9 @@ export interface ConversationController {
   onMicPressIn(): Promise<void>;
   onMicPressOut(): Promise<void>;
   onMicTap(): Promise<void>;
+  setChineseRescueEnabled(enabled: boolean): void;
+  auditionRescueSuggestion(suggestionIndex: number): void;
+  dismissRescueCard(): void;
   dispose(): Promise<void>;
 }
 
@@ -94,6 +112,12 @@ interface InternalCoreState {
   messages: readonly ChatBubbleMessage[];
   lastTtfaMs: number | null;
   bannerMessage: string | null;
+  chineseRescueEnabled: boolean;
+  rescue: {
+    turnId: string;
+    suggestions: readonly RescueSuggestion[];
+    auditioningIndex: number | null;
+  } | null;
 }
 
 export function createConversationController(
@@ -114,6 +138,12 @@ export function createConversationController(
   let serverCompletedTurnId: string | null = null;
   let playbackActiveTurnId: string | null = null;
   let pendingRecorderStart: Promise<void> | null = null;
+  let auditionCounter = 0;
+  let activeAudition: {
+    requestId: string;
+    serverCompleted: boolean;
+    playbackPending: boolean;
+  } | null = null;
   const measuredTurns = new Set<string>();
   const turnTtfaByTurnId = new Map<string, number>();
 
@@ -126,6 +156,8 @@ export function createConversationController(
     messages: [],
     lastTtfaMs: null,
     bannerMessage: null,
+    chineseRescueEnabled: options.initialChineseRescueEnabled ?? true,
+    rescue: null,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
@@ -150,10 +182,24 @@ export function createConversationController(
     updateCore({ messages: next });
   };
 
+  const clearAuditionIndicator = () => {
+    activeAudition = null;
+    if (core.rescue && core.rescue.auditioningIndex !== null) {
+      updateCore({ rescue: { ...core.rescue, auditioningIndex: null } });
+    }
+  };
+
+  const stopAudition = () => {
+    if (!activeAudition) return;
+    player.stopAll();
+    clearAuditionIndicator();
+  };
+
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
     if (core.connectionStatus !== "connected" || core.phase !== "idle") {
       return;
     }
+    stopAudition();
     turnCounter += 1;
     const turnId = `turn-${turnCounter}`;
     activeTurnId = turnId;
@@ -255,6 +301,11 @@ export function createConversationController(
         break;
       }
       case "assistant.text.delta": {
+        if (core.rescue) {
+          // The AI picked the conversation back up, so the suggestions did their job
+          stopAudition();
+          updateCore({ rescue: null });
+        }
         upsertMessage({
           id: `${event.turnId}:assistant`,
           turnId: event.turnId,
@@ -320,8 +371,60 @@ export function createConversationController(
         }
         break;
       }
+      case "rescue.suggestions": {
+        if (event.turnId !== activeTurnId) return;
+        activeTurnId = null;
+        const userBubble = core.messages.find(
+          (m) => m.id === `${event.turnId}:user`,
+        );
+        if (userBubble) {
+          upsertMessage({ ...userBubble, isRescueTurn: true });
+        }
+        updateCore({
+          phase: "idle",
+          rescue: core.chineseRescueEnabled
+            ? {
+                turnId: event.turnId,
+                suggestions: event.suggestions,
+                auditioningIndex: null,
+              }
+            : null,
+        });
+        break;
+      }
+      case "rescue.audio.chunk": {
+        const audition = activeAudition;
+        if (!audition || audition.requestId !== event.requestId) return;
+        audition.playbackPending = true;
+        player.enqueueChunk({
+          turnId: event.requestId,
+          pcmBase64: event.pcmBase64,
+          sampleRateHz: event.sampleRateHz,
+          onFirstAudioStarted() {},
+          onDrained(drainedId) {
+            if (activeAudition !== audition || drainedId !== audition.requestId) {
+              return;
+            }
+            audition.playbackPending = false;
+            if (audition.serverCompleted) {
+              clearAuditionIndicator();
+            }
+          },
+        });
+        break;
+      }
+      case "rescue.audio.completed": {
+        const audition = activeAudition;
+        if (!audition || audition.requestId !== event.requestId) return;
+        audition.serverCompleted = true;
+        if (!audition.playbackPending) {
+          clearAuditionIndicator();
+        }
+        break;
+      }
       case "turn.error": {
         player.stopAll();
+        clearAuditionIndicator();
         activeTurnId = null;
         playbackActiveTurnId = null;
         serverCompletedTurnId = null;
@@ -341,11 +444,15 @@ export function createConversationController(
       updateCore({ connectionStatus: "connecting", bannerMessage: null });
       socket = transport.connect({
         onOpen() {
-          socket?.send({ type: "session.start" });
+          socket?.send({
+            type: "session.start",
+            chineseRescueEnabled: core.chineseRescueEnabled,
+          });
         },
         onEvent: handleGatewayEvent,
         onClose() {
           activeTurnId = null;
+          stopAudition();
           updateCore({
             connectionStatus: "disconnected",
             phase: "idle",
@@ -389,6 +496,53 @@ export function createConversationController(
       }
     },
 
+    setChineseRescueEnabled(enabled) {
+      if (core.chineseRescueEnabled === enabled) return;
+      if (!enabled) {
+        stopAudition();
+      }
+      updateCore({
+        chineseRescueEnabled: enabled,
+        rescue: enabled ? core.rescue : null,
+      });
+      if (core.connectionStatus === "connected") {
+        socket?.send({ type: "session.update", chineseRescueEnabled: enabled });
+      }
+    },
+
+    auditionRescueSuggestion(suggestionIndex) {
+      const rescue = core.rescue;
+      if (
+        !rescue ||
+        core.connectionStatus !== "connected" ||
+        core.phase !== "idle" ||
+        !rescue.suggestions[suggestionIndex]
+      ) {
+        return;
+      }
+      stopAudition();
+      auditionCounter += 1;
+      const requestId = `audition-${auditionCounter}`;
+      activeAudition = {
+        requestId,
+        serverCompleted: false,
+        playbackPending: false,
+      };
+      updateCore({ rescue: { ...rescue, auditioningIndex: suggestionIndex } });
+      socket?.send({
+        type: "rescue.audition",
+        requestId,
+        turnId: rescue.turnId,
+        suggestionIndex,
+      });
+    },
+
+    dismissRescueCard() {
+      if (!core.rescue) return;
+      stopAudition();
+      updateCore({ rescue: null });
+    },
+
     async dispose() {
       if (pendingRecorderStart) {
         await pendingRecorderStart.catch(() => {});
@@ -402,7 +556,11 @@ export function createConversationController(
 }
 
 function deriveViewState(core: InternalCoreState): ConversationViewState {
-  const micCopy = resolveMicCopy(core.phase, core.gestureMode);
+  const micCopy = resolveMicCopy(
+    core.phase,
+    core.gestureMode,
+    core.rescue !== null,
+  );
   const connectionLabel =
     core.connectionStatus === "connected"
       ? `已連線${core.providerMode === "mock" ? "（本機模擬）" : ""}`
@@ -421,12 +579,22 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     messages: core.messages,
     lastTtfaMs: core.lastTtfaMs,
     bannerMessage: core.bannerMessage,
+    chineseRescueEnabled: core.chineseRescueEnabled,
+    chineseRescueLabel: "即時切中文求救",
+    rescueCard: core.rescue
+      ? {
+          title: "你可以這樣說",
+          suggestions: core.rescue.suggestions,
+          auditioningIndex: core.rescue.auditioningIndex,
+        }
+      : null,
   };
 }
 
 function resolveMicCopy(
   phase: ConversationPhase,
   mode: RecordingGestureMode,
+  hasRescueCard: boolean,
 ): { label: string; hint: string } {
   switch (phase) {
     case "recording":
@@ -445,6 +613,12 @@ function resolveMicCopy(
         hint: "播放完畢即可接續下一輪對話",
       };
     case "idle":
+      if (hasRescueCard) {
+        return {
+          label: mode === "hold" ? "按住跟著唸，接續對話" : "點擊開始跟著唸，接續對話",
+          hint: "挑一句順口的唸出來，對話就會自然接下去",
+        };
+      }
       return {
         label: mode === "hold" ? "按住開始說英文" : "點擊開始說英文",
         hint:

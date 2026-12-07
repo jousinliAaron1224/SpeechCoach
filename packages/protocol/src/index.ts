@@ -18,10 +18,28 @@ export interface ServerTurnMetrics {
   gatewayTtfaMs: number;
 }
 
+export interface RescueSuggestion {
+  /** Natural English sentence the user can read aloud to continue the conversation. */
+  english: string;
+  /** Short Traditional Chinese explanation of what the sentence means. */
+  chineseMeaning: string;
+}
+
 export type ClientToGatewayMessage =
   | {
       type: "session.start";
       sessionId?: string;
+      chineseRescueEnabled?: boolean;
+    }
+  | {
+      type: "session.update";
+      chineseRescueEnabled: boolean;
+    }
+  | {
+      type: "rescue.audition";
+      requestId: string;
+      turnId: string;
+      suggestionIndex: number;
     }
   | {
       type: "turn.start";
@@ -82,6 +100,23 @@ export type GatewayToClientEvent =
       userText: string;
       assistantText: string;
       metrics: ServerTurnMetrics;
+    }
+  | {
+      type: "rescue.suggestions";
+      turnId: string;
+      userText: string;
+      suggestions: RescueSuggestion[];
+    }
+  | {
+      type: "rescue.audio.chunk";
+      requestId: string;
+      chunkIndex: number;
+      pcmBase64: string;
+      sampleRateHz: number;
+    }
+  | {
+      type: "rescue.audio.completed";
+      requestId: string;
     }
   | {
       type: "turn.error";

@@ -11,6 +11,7 @@ import {
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
@@ -19,6 +20,7 @@ import { createStreamingAudioPlayer } from "./src/audio/streamingAudioPlayer";
 import {
   type ChatBubbleMessage,
   type ConversationController,
+  type RescueCardViewState,
   createConversationController,
 } from "./src/session/createConversationController";
 import {
@@ -92,7 +94,12 @@ export function ConversationScreen({
 
   useEffect(() => {
     scrollViewRef.current?.scrollToEnd({ animated: true });
-  }, [state.messages.length, state.liveUserTranscript, state.phase]);
+  }, [
+    state.messages.length,
+    state.liveUserTranscript,
+    state.phase,
+    state.rescueCard,
+  ]);
 
   const canSwitchMode = state.phase === "idle";
   const isReadyToSpeak =
@@ -195,7 +202,40 @@ export function ConversationScreen({
           </View>
         ) : null}
 
+        {state.rescueCard ? (
+          <RescueCard
+            card={state.rescueCard}
+            canAudition={
+              state.connectionStatus === "connected" && state.phase === "idle"
+            }
+            onAudition={(index) => controller.auditionRescueSuggestion(index)}
+            onDismiss={() => controller.dismissRescueCard()}
+          />
+        ) : null}
+
         <View style={styles.dock}>
+          <View style={styles.rescueToggleRow}>
+            <View style={styles.rescueToggleCopy}>
+              <Text style={styles.rescueToggleLabel}>
+                {state.chineseRescueLabel}
+              </Text>
+              <Text style={styles.rescueToggleHint}>
+                {state.chineseRescueEnabled
+                  ? "想不到怎麼說時，直接講中文就好"
+                  : "目前維持全英文對話"}
+              </Text>
+            </View>
+            <Switch
+              accessibilityLabel={state.chineseRescueLabel}
+              value={state.chineseRescueEnabled}
+              onValueChange={(enabled) =>
+                controller.setChineseRescueEnabled(enabled)
+              }
+              trackColor={{ false: "#D8D4C9", true: "#1E4D42" }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
           <View style={styles.modeSwitch}>
             <Pressable
               disabled={!canSwitchMode}
@@ -258,6 +298,62 @@ export function ConversationScreen({
         </View>
       </View>
     </SafeAreaView>
+  );
+}
+
+function RescueCard({
+  card,
+  canAudition,
+  onAudition,
+  onDismiss,
+}: {
+  card: RescueCardViewState;
+  canAudition: boolean;
+  onAudition: (suggestionIndex: number) => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <View style={styles.rescueSheet}>
+      <View style={styles.rescueSheetHeader}>
+        <Text style={styles.rescueSheetTitle}>{card.title}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="收起建議"
+          onPress={onDismiss}
+          style={styles.rescueDismiss}
+        >
+          <Text style={styles.rescueDismissText}>收起</Text>
+        </Pressable>
+      </View>
+
+      {card.suggestions.map((suggestion, index) => {
+        const isAuditioning = card.auditioningIndex === index;
+        return (
+          <View key={`${index}:${suggestion.english}`} style={styles.rescueItem}>
+            <View style={styles.rescueItemCopy}>
+              <Text style={styles.rescueEnglish}>{suggestion.english}</Text>
+              <Text style={styles.rescueChinese}>
+                {suggestion.chineseMeaning}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`試聽：${suggestion.english}`}
+              disabled={!canAudition}
+              onPress={() => onAudition(index)}
+              style={[
+                styles.rescueAudition,
+                isAuditioning && styles.rescueAuditionActive,
+              ]}
+            >
+              <Text style={styles.rescueAuditionText}>
+                {isAuditioning ? "播放中" : "🔊 試聽"}
+              </Text>
+            </Pressable>
+          </View>
+        );
+      })}
+    </View>
   );
 }
 
@@ -468,6 +564,100 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 21,
     color: "#22332E",
+  },
+  rescueSheet: {
+    marginHorizontal: 12,
+    marginBottom: 8,
+    backgroundColor: "#E4F0EB",
+    borderRadius: 28,
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 14,
+    gap: 8,
+  },
+  rescueSheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  rescueSheetTitle: {
+    fontSize: 15,
+    lineHeight: 23,
+    fontWeight: "600",
+    color: "#1E4D42",
+  },
+  rescueDismiss: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
+  rescueDismissText: {
+    fontSize: 13,
+    color: "#56635F",
+  },
+  rescueItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    paddingLeft: 14,
+    paddingRight: 8,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  rescueItemCopy: {
+    flex: 1,
+  },
+  rescueEnglish: {
+    fontSize: 17,
+    lineHeight: 25,
+    color: "#1A2421",
+  },
+  rescueChinese: {
+    fontSize: 13,
+    lineHeight: 20,
+    letterSpacing: 0,
+    color: "#56635F",
+    marginTop: 2,
+  },
+  rescueAudition: {
+    minWidth: 64,
+    minHeight: 44,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#F2EFE8",
+    paddingHorizontal: 8,
+  },
+  rescueAuditionActive: {
+    backgroundColor: "#E4F0EB",
+  },
+  rescueAuditionText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#1E4D42",
+  },
+  rescueToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 44,
+    gap: 12,
+  },
+  rescueToggleCopy: {
+    flex: 1,
+  },
+  rescueToggleLabel: {
+    fontSize: 14,
+    lineHeight: 21,
+    fontWeight: "600",
+    color: "#1A2421",
+  },
+  rescueToggleHint: {
+    fontSize: 13,
+    lineHeight: 20,
+    color: "#56635F",
   },
   banner: {
     marginHorizontal: 18,

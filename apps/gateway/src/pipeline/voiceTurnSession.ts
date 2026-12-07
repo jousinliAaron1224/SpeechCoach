@@ -1,10 +1,21 @@
-import type { GatewayToClientEvent, VoiceErrorCode } from "@speechcoach/protocol";
+import type {
+  GatewayToClientEvent,
+  RescueSuggestion,
+  VoiceErrorCode,
+} from "@speechcoach/protocol";
 import type {
   ConversationMessage,
   SttStream,
+  TtsAudioChunk,
   VoiceOutputOptions,
   VoiceProviders,
 } from "../providers/types.js";
+import {
+  MIN_RESCUE_SUGGESTIONS,
+  RESCUE_SYSTEM_PROMPT,
+  containsChinese,
+  parseRescueSuggestions,
+} from "./chineseRescue.js";
 import { SentenceChunker } from "./sentenceChunker.js";
 
 const DEFAULT_COACH_SYSTEM_PROMPT = [
@@ -27,6 +38,7 @@ export interface CreateVoiceTurnSessionOptions {
   onEvent: (event: GatewayToClientEvent) => void;
   systemPrompt?: string;
   voice?: VoiceOutputOptions;
+  chineseRescueEnabled?: boolean;
   now?: () => number;
   onInternalError?: (context: {
     turnId: string;
@@ -40,7 +52,19 @@ export interface VoiceTurnSession {
   pushAudio(turnId: string, pcmChunk: Uint8Array): void;
   stopTurn(input: { turnId: string }): Promise<void>;
   cancelTurn(turnId: string): void;
+  setChineseRescueEnabled(enabled: boolean): void;
+  auditionRescueSuggestion(input: {
+    requestId: string;
+    turnId: string;
+    suggestionIndex: number;
+  }): Promise<void>;
   close(): Promise<void>;
+}
+
+interface RescueTurnState {
+  turnId: string;
+  suggestions: RescueSuggestion[];
+  auditionAudioCache: Map<number, TtsAudioChunk[]>;
 }
 
 interface ActiveTurnState {
@@ -63,6 +87,14 @@ export function createVoiceTurnSession(
 
   const history: ConversationMessage[] = [];
   let activeTurn: ActiveTurnState | null = null;
+  let chineseRescueEnabled = options.chineseRescueEnabled ?? false;
+  let latestRescueTurn: RescueTurnState | null = null;
+  let auditionAbortController: AbortController | null = null;
+
+  const stopAudition = () => {
+    auditionAbortController?.abort();
+    auditionAbortController = null;
+  };
 
   const teardownActiveTurn = () => {
     if (!activeTurn) return;
@@ -89,6 +121,7 @@ export function createVoiceTurnSession(
   return {
     async startTurn({ turnId, sampleRateHz }) {
       teardownActiveTurn();
+      stopAudition();
 
       const abortController = new AbortController();
       let sttStream: SttStream;
@@ -174,6 +207,54 @@ export function createVoiceTurnSession(
         ...history,
         { role: "user", content: userText },
       ];
+
+      if (chineseRescueEnabled && containsChinese(userText)) {
+        let rawSuggestions = "";
+        let rescueError: unknown = null;
+        try {
+          for await (const delta of providers.llm.streamReply({
+            systemPrompt: RESCUE_SYSTEM_PROMPT,
+            messages: candidateHistory,
+            signal: turn.abortController.signal,
+          })) {
+            if (turn.abortController.signal.aborted) break;
+            rawSuggestions += delta;
+          }
+        } catch (err) {
+          rescueError = err;
+        }
+
+        if (activeTurn?.turnId === turnId) {
+          activeTurn = null;
+        }
+        if (turn.abortController.signal.aborted) return;
+
+        const suggestions =
+          rescueError === null ? parseRescueSuggestions(rawSuggestions) : [];
+        if (suggestions.length < MIN_RESCUE_SUGGESTIONS) {
+          emitRecoverableFailure(
+            turnId,
+            "LLM_FAILED",
+            rescueError ??
+              new Error("Rescue suggestions could not be parsed from LLM output"),
+          );
+          return;
+        }
+
+        // Rescue Turn: the main story (history) is intentionally not advanced.
+        latestRescueTurn = {
+          turnId,
+          suggestions,
+          auditionAudioCache: new Map(),
+        };
+        onEvent({
+          type: "rescue.suggestions",
+          turnId,
+          userText,
+          suggestions,
+        });
+        return;
+      }
 
       const chunker = new SentenceChunker();
       let assistantSnapshot = "";
@@ -374,8 +455,66 @@ export function createVoiceTurnSession(
       teardownActiveTurn();
     },
 
+    setChineseRescueEnabled(enabled) {
+      chineseRescueEnabled = enabled;
+    },
+
+    async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {
+      const rescueTurn = latestRescueTurn;
+      if (!rescueTurn || rescueTurn.turnId !== turnId) return;
+      const suggestion = rescueTurn.suggestions[suggestionIndex];
+      if (!suggestion) return;
+
+      stopAudition();
+      const abortController = new AbortController();
+      auditionAbortController = abortController;
+
+      const emitChunk = (chunkIndex: number, chunk: TtsAudioChunk) => {
+        onEvent({
+          type: "rescue.audio.chunk",
+          requestId,
+          chunkIndex,
+          pcmBase64: Buffer.from(chunk.pcmBytes).toString("base64"),
+          sampleRateHz: chunk.sampleRateHz,
+        });
+      };
+
+      const cached = rescueTurn.auditionAudioCache.get(suggestionIndex);
+      if (cached) {
+        cached.forEach((chunk, chunkIndex) => emitChunk(chunkIndex, chunk));
+      } else {
+        const synthesized: TtsAudioChunk[] = [];
+        try {
+          for await (const chunk of providers.tts.synthesizeStream({
+            text: suggestion.english,
+            voice,
+            signal: abortController.signal,
+          })) {
+            if (abortController.signal.aborted) return;
+            emitChunk(synthesized.length, chunk);
+            synthesized.push(chunk);
+          }
+        } catch (err) {
+          if (abortController.signal.aborted) return;
+          if (auditionAbortController === abortController) {
+            auditionAbortController = null;
+          }
+          emitRecoverableFailure(turnId, "TTS_FAILED", err);
+          return;
+        }
+        if (abortController.signal.aborted) return;
+        rescueTurn.auditionAudioCache.set(suggestionIndex, synthesized);
+      }
+
+      if (auditionAbortController === abortController) {
+        auditionAbortController = null;
+      }
+      onEvent({ type: "rescue.audio.completed", requestId });
+    },
+
     async close() {
       teardownActiveTurn();
+      stopAudition();
     },
   };
 }

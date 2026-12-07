@@ -298,3 +298,293 @@ describe("Mobile Conversation Flow Seam", () => {
     expect(controller.getState().micLabel).toBe("正在理解並生成回應…");
   });
 });
+
+describe("Mobile Conversation Flow Seam: toggleable Chinese rescue", () => {
+  const SUGGESTIONS = [
+    {
+      english: "I think we should push the launch back a week.",
+      chineseMeaning: "我認為上線應該延後一週",
+    },
+    {
+      english: "Could we delay the release by one week?",
+      chineseMeaning: "我們可以把發布延後一週嗎",
+    },
+  ];
+
+  function connectController(initialChineseRescueEnabled?: boolean) {
+    const harness = createFakeMobileHarness();
+    const controller = createConversationController({
+      transport: harness.transport,
+      recorder: harness.recorder,
+      player: harness.player,
+      now: harness.now,
+      initialChineseRescueEnabled,
+    });
+    controller.connect();
+    harness.emitServerOpen();
+    harness.emitServerEvent({
+      type: "session.ready",
+      sessionId: "sess-1",
+      region: "ap-northeast-1",
+      providerMode: "live",
+    });
+    return { harness, controller };
+  }
+
+  async function speakTurn(
+    harness: ReturnType<typeof createFakeMobileHarness>,
+    controller: ReturnType<typeof createConversationController>,
+    transcript: string,
+  ) {
+    await controller.onMicPressIn();
+    const turnId = harness.latestStartedTurnId();
+    await controller.onMicPressOut();
+    harness.emitServerEvent({
+      type: "transcript.final",
+      turnId,
+      text: transcript,
+      sttFinalizeMs: 100,
+    });
+    return turnId;
+  }
+
+  it("rescue on: Chinese speech opens the 你可以這樣說 card, a suggestion can be auditioned, and repeating it in English continues the conversation", async () => {
+    const { harness, controller } = connectController();
+
+    // The switch is on by default and the gateway is told when the session starts
+    expect(controller.getState().chineseRescueEnabled).toBe(true);
+    expect(harness.sentMessages[0]).toEqual({
+      type: "session.start",
+      chineseRescueEnabled: true,
+    });
+    expect(controller.getState().rescueCard).toBeNull();
+
+    const rescueTurnId = await speakTurn(
+      harness,
+      controller,
+      "I think we should 那個…延後一個禮拜上線",
+    );
+    expect(controller.getState().phase).toBe("processing");
+
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId: rescueTurnId,
+      userText: "I think we should 那個…延後一個禮拜上線",
+      suggestions: SUGGESTIONS,
+    });
+
+    let state = controller.getState();
+    expect(state.phase).toBe("idle");
+    expect(state.rescueCard).toEqual({
+      title: "你可以這樣說",
+      suggestions: SUGGESTIONS,
+      auditioningIndex: null,
+    });
+    expect(state.micLabel).toBe("按住跟著唸，接續對話");
+    // The Chinese utterance stays visible as the user's own bubble, with no AI reply
+    expect(state.messages).toEqual([
+      {
+        id: `${rescueTurnId}:user`,
+        turnId: rescueTurnId,
+        role: "user",
+        text: "I think we should 那個…延後一個禮拜上線",
+        isStreaming: false,
+        isRescueTurn: true,
+      },
+    ]);
+
+    // Tap 試聽 on the second suggestion
+    controller.auditionRescueSuggestion(1);
+    const audition = harness.sentMessages.at(-1);
+    if (audition?.type !== "rescue.audition") {
+      throw new Error("Expected a rescue.audition message");
+    }
+    expect(audition).toMatchObject({ turnId: rescueTurnId, suggestionIndex: 1 });
+    expect(controller.getState().rescueCard?.auditioningIndex).toBe(1);
+
+    harness.emitServerEvent({
+      type: "rescue.audio.chunk",
+      requestId: audition.requestId,
+      chunkIndex: 0,
+      pcmBase64: "YXVkaXRpb24=",
+      sampleRateHz: 24_000,
+    });
+    expect(harness.playedChunks).toEqual([
+      { turnId: audition.requestId, pcmBase64: "YXVkaXRpb24=" },
+    ]);
+    // Listening to a preview never blocks the microphone
+    expect(controller.getState().phase).toBe("idle");
+
+    harness.emitServerEvent({
+      type: "rescue.audio.completed",
+      requestId: audition.requestId,
+    });
+    expect(controller.getState().rescueCard?.auditioningIndex).toBe(1);
+    harness.finishAudioPlayback(audition.requestId);
+    expect(controller.getState().rescueCard?.auditioningIndex).toBeNull();
+
+    // The card stays up while the user reads the sentence aloud
+    const followUpTurnId = await speakTurn(
+      harness,
+      controller,
+      "Could we delay the release by one week?",
+    );
+    expect(controller.getState().rescueCard).not.toBeNull();
+
+    // Once the AI picks the conversation back up, the card goes away
+    harness.emitServerEvent({
+      type: "assistant.text.delta",
+      turnId: followUpTurnId,
+      delta: "Sure, ",
+      snapshot: "Sure, ",
+    });
+    state = controller.getState();
+    expect(state.rescueCard).toBeNull();
+    expect(state.messages.map((m) => m.text)).toEqual([
+      "I think we should 那個…延後一個禮拜上線",
+      "Could we delay the release by one week?",
+      "Sure, ",
+    ]);
+  });
+
+  it("starting to speak stops a preview that is still playing and ignores its late audio", async () => {
+    const { harness, controller } = connectController();
+    const rescueTurnId = await speakTurn(harness, controller, "延後上線怎麼說");
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId: rescueTurnId,
+      userText: "延後上線怎麼說",
+      suggestions: SUGGESTIONS,
+    });
+
+    controller.auditionRescueSuggestion(0);
+    const audition = harness.sentMessages.at(-1);
+    if (audition?.type !== "rescue.audition") {
+      throw new Error("Expected a rescue.audition message");
+    }
+    harness.emitServerEvent({
+      type: "rescue.audio.chunk",
+      requestId: audition.requestId,
+      chunkIndex: 0,
+      pcmBase64: "YQ==",
+      sampleRateHz: 24_000,
+    });
+
+    await controller.onMicPressIn();
+    expect(harness.playedChunks).toEqual([]);
+    expect(controller.getState().phase).toBe("recording");
+    expect(controller.getState().rescueCard?.auditioningIndex).toBeNull();
+
+    harness.emitServerEvent({
+      type: "rescue.audio.chunk",
+      requestId: audition.requestId,
+      chunkIndex: 1,
+      pcmBase64: "Yg==",
+      sampleRateHz: 24_000,
+    });
+    expect(harness.playedChunks).toEqual([]);
+  });
+
+  it("can be switched off mid-conversation: the gateway is told, the card closes, and it can be switched back on", async () => {
+    const { harness, controller } = connectController();
+    const rescueTurnId = await speakTurn(harness, controller, "延後上線怎麼說");
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId: rescueTurnId,
+      userText: "延後上線怎麼說",
+      suggestions: SUGGESTIONS,
+    });
+    expect(controller.getState().rescueCard).not.toBeNull();
+
+    controller.setChineseRescueEnabled(false);
+    expect(harness.sentMessages.at(-1)).toEqual({
+      type: "session.update",
+      chineseRescueEnabled: false,
+    });
+    expect(controller.getState().chineseRescueEnabled).toBe(false);
+    expect(controller.getState().rescueCard).toBeNull();
+    expect(controller.getState().micLabel).toBe("按住開始說英文");
+
+    // With the switch off, Chinese speech is just a normal turn: no card appears
+    const turnId = await speakTurn(harness, controller, "我想延後一個禮拜上線");
+    harness.emitServerEvent({
+      type: "assistant.text.delta",
+      turnId,
+      delta: "No problem.",
+      snapshot: "No problem.",
+    });
+    harness.emitServerEvent({
+      type: "turn.completed",
+      turnId,
+      userText: "我想延後一個禮拜上線",
+      assistantText: "No problem.",
+      metrics: {
+        sttFinalizeMs: 1,
+        llmFirstTokenMs: 1,
+        llmFirstSentenceMs: 1,
+        ttsFirstAudioMs: 1,
+        gatewayTtfaMs: 1,
+      },
+    });
+    expect(controller.getState().rescueCard).toBeNull();
+    expect(controller.getState().phase).toBe("idle");
+
+    controller.setChineseRescueEnabled(true);
+    expect(harness.sentMessages.at(-1)).toEqual({
+      type: "session.update",
+      chineseRescueEnabled: true,
+    });
+  });
+
+  it("remembers the switch across a reconnect and lets the user close the card by hand", async () => {
+    const { harness, controller } = connectController(false);
+    expect(harness.sentMessages[0]).toEqual({
+      type: "session.start",
+      chineseRescueEnabled: false,
+    });
+
+    controller.setChineseRescueEnabled(true);
+    controller.connect();
+    harness.emitServerOpen();
+    expect(harness.sentMessages.at(-1)).toEqual({
+      type: "session.start",
+      chineseRescueEnabled: true,
+    });
+    harness.emitServerEvent({
+      type: "session.ready",
+      sessionId: "sess-2",
+      region: "ap-northeast-1",
+      providerMode: "live",
+    });
+
+    const rescueTurnId = await speakTurn(harness, controller, "延後上線怎麼說");
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId: rescueTurnId,
+      userText: "延後上線怎麼說",
+      suggestions: SUGGESTIONS,
+    });
+    controller.dismissRescueCard();
+    expect(controller.getState().rescueCard).toBeNull();
+  });
+
+  it("never shows any level label or negative wording in the rescue copy", async () => {
+    const { harness, controller } = connectController();
+    const rescueTurnId = await speakTurn(harness, controller, "延後上線怎麼說");
+    harness.emitServerEvent({
+      type: "rescue.suggestions",
+      turnId: rescueTurnId,
+      userText: "延後上線怎麼說",
+      suggestions: SUGGESTIONS,
+    });
+    const state = controller.getState();
+    const copy = [
+      state.rescueCard?.title,
+      state.micLabel,
+      state.micHint,
+      state.chineseRescueLabel,
+    ].join(" ");
+    expect(copy).not.toMatch(/初學|程度|錯誤|中式英文|新手|等級/);
+    expect(state.chineseRescueLabel).toBe("即時切中文求救");
+  });
+});

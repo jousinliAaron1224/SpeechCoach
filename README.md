@@ -11,6 +11,10 @@
   - **TTS**：Inworld Realtime TTS-2（`inworld-tts-2-flash` / `inworld-tts-2` NDJSON `LINEAR16` 串流合成）
 - `apps/mobile`：React Native (Expo) + TypeScript 原生行動端，支援「按住說話」與「點擊開始／點擊結束」雙手勢（思考停頓絕不搶話打斷）、邊收邊播音訊佇列與端到端 TTFA（Time-to-First-Audio）即時指標記錄。
 
+## 即時切中文求救
+
+對話畫面底部的「即時切中文求救」開關可隨時切換。開啟時若發言含中文，閘道會把該輪視為求救輪次：不推進主對話，改回傳 2–3 句符合上下文的英文建議（附中文說明，可點「試聽」），跟著唸出其中一句後對話照常接續。關閉時說中文不會出現建議卡片。`mock` 模式下每第 4 句模擬發言會切成中文，方便離線體驗。
+
 ## 本機快速啟動
 
 1. 複製環境變數範本（未填入外部 API 金鑰時預設以 `AI_PROVIDER_MODE=mock` 啟動本機串流模擬模式，可直接體驗完整語音互動與播放流程；填入 Deepgram、Gemini/OpenAI 與 Inworld 金鑰並設為 `AI_PROVIDER_MODE=live` 即可切換真實串流模型）：
