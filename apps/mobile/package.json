@@ -12,17 +12,18 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@siteed/expo-audio-studio": "^2.7.0",
+    "@siteed/audio-studio": "^3.2.1",
     "@speechcoach/protocol": "*",
-    "expo": "~53.0.0",
-    "expo-audio": "~0.4.5",
-    "expo-file-system": "~18.1.10",
-    "expo-status-bar": "~2.2.3",
-    "react": "19.0.0",
-    "react-native": "0.79.2"
+    "expo": "~58.1.1",
+    "expo-audio": "~58.0.12",
+    "expo-constants": "~58.0.16",
+    "expo-file-system": "~58.0.16",
+    "expo-status-bar": "~58.0.5",
+    "react": "19.3.0",
+    "react-native": "0.88.1"
   },
   "devDependencies": {
-    "@types/react": "~19.0.10",
+    "@types/react": "^19.0.0",
     "typescript": "^5.8.3",
     "vitest": "^3.1.1"
   }

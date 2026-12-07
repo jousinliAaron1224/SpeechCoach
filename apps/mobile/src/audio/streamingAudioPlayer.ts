@@ -1,10 +1,9 @@
 import {
   base64ToBytes,
-  bytesToBase64,
   encodePcm16MonoWav,
 } from "@speechcoach/protocol";
-import { createAudioPlayer, PLAYBACK_STATUS_UPDATE } from "expo-audio";
-import * as FileSystem from "expo-file-system";
+import { createAudioPlayer } from "expo-audio";
+import { File, Paths } from "expo-file-system";
 import type { StreamingAudioPlayer } from "../session/createConversationController";
 
 interface QueuedPcmSegment {
@@ -44,22 +43,19 @@ export function createStreamingAudioPlayer(): StreamingAudioPlayer {
 
     const mergedPcm = concatUint8Arrays(chunksToMerge);
     const wavBytes = encodePcm16MonoWav(mergedPcm, sampleRateHz);
-    const wavBase64 = bytesToBase64(wavBytes);
 
     segmentFileSeq += 1;
-    const cacheDir = FileSystem.cacheDirectory ?? "";
-    const fileUri = `${cacheDir}sc-tts-${Date.now()}-${segmentFileSeq}.wav`;
+    const wavFile = new File(
+      Paths.cache,
+      `sc-tts-${Date.now()}-${segmentFileSeq}.wav`,
+    );
 
     try {
-      if (cacheDir.length > 0) {
-        await FileSystem.writeAsStringAsync(fileUri, wavBase64, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
-      }
-
-      const sourceUri =
-        cacheDir.length > 0 ? fileUri : `data:audio/wav;base64,${wavBase64}`;
-      const player = createAudioPlayer({ uri: sourceUri }, 40);
+      wavFile.writeSync(wavBytes);
+      const player = createAudioPlayer(
+        { uri: wavFile.uri },
+        { updateInterval: 40 },
+      );
 
       if (!startedTurns.has(turnId)) {
         startedTurns.add(turnId);
@@ -77,7 +73,7 @@ export function createStreamingAudioPlayer(): StreamingAudioPlayer {
 
         let settled = false;
         const subscription = player.addListener(
-          PLAYBACK_STATUS_UPDATE,
+          "playbackStatusUpdate",
           (status) => {
             if (status.didJustFinish) {
               finish();
@@ -109,8 +105,12 @@ export function createStreamingAudioPlayer(): StreamingAudioPlayer {
         first.onFirstAudioStarted();
       }
     } finally {
-      if (cacheDir.length > 0) {
-        void FileSystem.deleteAsync(fileUri, { idempotent: true }).catch(() => {});
+      try {
+        if (wavFile.exists) {
+          wavFile.delete();
+        }
+      } catch {
+        // Ignore cache cleanup errors
       }
     }
 

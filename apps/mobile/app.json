@@ -27,7 +27,7 @@
         }
       ],
       [
-        "@siteed/expo-audio-studio",
+        "@siteed/audio-studio",
         {
           "enablePhoneStateHandling": false
         }

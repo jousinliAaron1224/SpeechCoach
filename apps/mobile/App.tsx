@@ -63,7 +63,9 @@ export function ConversationScreen({
 }: {
   controller: ConversationController;
 }) {
-  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(
+    null,
+  );
 
   const state = useSyncExternalStore(
     controller.subscribe,

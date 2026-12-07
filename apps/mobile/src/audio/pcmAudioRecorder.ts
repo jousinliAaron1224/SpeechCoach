@@ -50,6 +50,7 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
       });
 
       const nativeModule =
+        requireOptionalNativeModule<NativeExpoAudioStreamModule>("AudioStudio") ??
         requireOptionalNativeModule<NativeExpoAudioStreamModule>("ExpoAudioStream");
 
       if (!nativeModule) {
