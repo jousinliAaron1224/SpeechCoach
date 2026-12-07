@@ -55,11 +55,37 @@ export interface ServerTurnMetrics {
   gatewayTtfaMs: number;
 }
 
+/** Tone of a suggested expression: formal workplace wording or casual talk between colleagues. */
+export type ExpressionRegister = "formal" | "casual";
+
+/** Traditional Chinese labels shown next to a suggested expression. */
+export const EXPRESSION_REGISTER_LABELS: Record<ExpressionRegister, string> = {
+  formal: "正式職場",
+  casual: "同事口語",
+};
+
+export function isExpressionRegister(value: unknown): value is ExpressionRegister {
+  return value === "formal" || value === "casual";
+}
+
 export interface RescueSuggestion {
   /** Natural English sentence the user can read aloud to continue the conversation. */
   english: string;
   /** Short Traditional Chinese explanation of what the sentence means. */
   chineseMeaning: string;
+  /** Tone of the sentence, when the model labelled it. */
+  register?: ExpressionRegister;
+}
+
+/** What a tapped bubble can ask for: a translation of an AI reply, or better ways to say a user line. */
+export type AssistKind = "translation" | "rewrite";
+
+/** One "more natural way to say it" for something the user said. */
+export interface RewriteSuggestion {
+  register: ExpressionRegister;
+  english: string;
+  /** Short Traditional Chinese note on the tone or when to use it. */
+  chineseNote: string;
 }
 
 export type ClientToGatewayMessage =
@@ -96,6 +122,26 @@ export type ClientToGatewayMessage =
   | {
       type: "turn.cancel";
       turnId: string;
+    }
+  | {
+      /**
+       * Asks for help with one bubble of this session: `translation` targets the AI reply
+       * of `turnId`, `rewrite` targets what the user said in `turnId`.
+       */
+      type: "assist.request";
+      requestId: string;
+      turnId: string;
+      kind: AssistKind;
+    }
+  | {
+      /** Saves an expression to the user's collection; the gateway caches its audio once. */
+      type: "expression.save";
+      requestId: string;
+      english: string;
+      chineseNote: string;
+      register?: ExpressionRegister;
+      /** Turn the expression came from, when it came from a bubble of this session. */
+      sourceTurnId?: string;
     };
 
 export type GatewayToClientEvent =
@@ -160,6 +206,40 @@ export type GatewayToClientEvent =
   | {
       type: "rescue.audio.completed";
       requestId: string;
+    }
+  | {
+      type: "assist.translation";
+      requestId: string;
+      turnId: string;
+      /** Traditional Chinese translation of the AI reply. */
+      translation: string;
+    }
+  | {
+      type: "assist.rewrite";
+      requestId: string;
+      turnId: string;
+      /** One formal and one casual way to say what the user said. */
+      suggestions: RewriteSuggestion[];
+    }
+  | {
+      type: "assist.failed";
+      requestId: string;
+      turnId: string;
+      kind: AssistKind;
+      /** Friendly Traditional Chinese message, safe to show as is. */
+      message: string;
+    }
+  | {
+      type: "expression.saved";
+      requestId: string;
+      /** Row id in `saved_expressions`. */
+      expressionId: string;
+    }
+  | {
+      type: "expression.failed";
+      requestId: string;
+      /** Friendly Traditional Chinese message, safe to show as is. */
+      message: string;
     }
   | {
       type: "turn.error";

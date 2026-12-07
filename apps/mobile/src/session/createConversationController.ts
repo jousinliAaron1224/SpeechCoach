@@ -21,19 +21,61 @@ export interface ChatBubbleMessage {
   isStreaming: boolean;
   /** The user switched to Chinese here and got expression suggestions instead of an AI reply. */
   isRescueTurn?: boolean;
+  /** @deprecated Developer telemetry; moving to `getDevTelemetry()`. Do not render. */
   ttfaMs?: number;
+  /** @deprecated Developer telemetry; moving to `getDevTelemetry()`. Do not render. */
   gatewayMetrics?: ServerTurnMetrics;
+}
+
+/** Gentle, jargon-free notice shown when the practice partner cannot be reached. */
+export interface ConnectionNotice {
+  message: string;
+  /** True once automatic reconnection has given up and a "重試" button should be offered. */
+  canRetry: boolean;
+}
+
+/**
+ * Moments worth a touch of haptic feedback. The controller only names the moment;
+ * the app maps each cue to a device vibration.
+ */
+export type HapticCue =
+  | "recordingStarted"
+  | "turnSent"
+  | "recordingCancelled"
+  | "recordingLocked"
+  | "replyAudioStarted"
+  | "rescueCardShown";
+
+/** Numbers for the hidden developer panel. Never shown in the consumer interface. */
+export interface DevTurnTelemetry {
+  turnId: string;
+  ttfaMs: number | null;
+  gatewayMetrics: ServerTurnMetrics | null;
+}
+
+export interface DevTelemetryState {
+  providerMode: "live" | "mock" | null;
+  connectionStatus: ConnectionStatus;
+  lastTtfaMs: number | null;
+  /** Most recent turn last; capped at the latest 20 turns. */
+  turns: readonly DevTurnTelemetry[];
 }
 
 export interface ConversationViewState {
   connectionStatus: ConnectionStatus;
+  /** @deprecated Carries developer wording; use `connectionNotice`. */
   connectionLabel: string;
+  /** Null while connected or first connecting; otherwise a friendly notice. */
+  connectionNotice: ConnectionNotice | null;
   phase: ConversationPhase;
   gestureMode: RecordingGestureMode;
+  /** A hold-to-talk recording was locked hands-free; a tap on the mic now ends and sends it. */
+  isRecordingLocked: boolean;
   micLabel: string;
   micHint: string;
   liveUserTranscript: string;
   messages: readonly ChatBubbleMessage[];
+  /** @deprecated Developer telemetry; use `getDevTelemetry()`. */
   lastTtfaMs: number | null;
   bannerMessage: string | null;
   chineseRescueEnabled: boolean;
@@ -43,6 +85,8 @@ export interface ConversationViewState {
   /** null means the gateway's default voice. */
   voiceId: string | null;
   canReplayLastReply: boolean;
+  /** The latest AI reply is being played again right now. */
+  isReplayingLastReply: boolean;
 }
 
 /** Preferences that follow the user across devices once stored in their profile. */
@@ -74,7 +118,14 @@ export interface GatewayTransport {
 
 export interface StreamingAudioRecorder {
   readonly sampleRateHz: number;
-  start(onChunk: (pcmBase64: string) => void): Promise<void>;
+  /**
+   * `onLevel` receives the live microphone loudness (0 = silence, 1 = loud) several
+   * times a second while recording, for the voice halo and waveform.
+   */
+  start(
+    onChunk: (pcmBase64: string) => void,
+    onLevel?: (level: number) => void,
+  ): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -106,6 +157,13 @@ export interface CreateConversationControllerOptions {
   /** Called when the user changes a preference, so it can be saved to their profile. */
   onPreferencesChanged?: (preferences: ConversationPreferences) => void;
   onTurnTtfaMeasured?: (telemetry: TurnTtfaTelemetry) => void;
+  /** Called at the moments that deserve haptic feedback. */
+  onHaptic?: (cue: HapticCue) => void;
+  /**
+   * Schedules automatic reconnection attempts; returns a function that cancels the timer.
+   * Defaults to `setTimeout`.
+   */
+  scheduleTimer?: (callback: () => void, delayMs: number) => () => void;
 }
 
 export interface ConversationController {
@@ -116,6 +174,19 @@ export interface ConversationController {
   onMicPressIn(): Promise<void>;
   onMicPressOut(): Promise<void>;
   onMicTap(): Promise<void>;
+  /** Swipe-to-cancel: throws away the recording in progress; nothing is sent as a turn. */
+  cancelRecording(): Promise<void>;
+  /** Swipe-up-to-lock: keeps a hold-to-talk recording going hands-free until the mic is tapped. */
+  lockRecording(): void;
+  /** Tries to reach the gateway again after the connection was lost. */
+  retryConnection(): void;
+  /**
+   * Live microphone loudness (0..1) while recording, delivered outside `subscribe` so the
+   * screen does not re-render on every sample. Emits 0 when recording ends.
+   */
+  subscribeMicLevel(listener: (level: number) => void): () => void;
+  /** Snapshot for the hidden developer panel; changes are announced through `subscribe`. */
+  getDevTelemetry(): DevTelemetryState;
   setChineseRescueEnabled(enabled: boolean): void;
   auditionRescueSuggestion(suggestionIndex: number): void;
   dismissRescueCard(): void;
@@ -764,6 +835,24 @@ export function createConversationController(
       this.connect();
     },
 
+    // Design-system contract stubs: behaviour is implemented test-first.
+    async cancelRecording() {},
+    lockRecording() {},
+    retryConnection() {
+      this.connect();
+    },
+    subscribeMicLevel() {
+      return () => {};
+    },
+    getDevTelemetry() {
+      return {
+        providerMode: core.providerMode,
+        connectionStatus: core.connectionStatus,
+        lastTtfaMs: core.lastTtfaMs,
+        turns: [],
+      };
+    },
+
     async dispose() {
       if (pendingRecorderStart) {
         await pendingRecorderStart.catch(() => {});
@@ -792,8 +881,10 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
   return {
     connectionStatus: core.connectionStatus,
     connectionLabel,
+    connectionNotice: null,
     phase: core.phase,
     gestureMode: core.gestureMode,
+    isRecordingLocked: false,
     micLabel: micCopy.label,
     micHint: micCopy.hint,
     liveUserTranscript: core.liveUserTranscript,
@@ -812,6 +903,7 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     ttsSpeed: core.ttsSpeed,
     voiceId: core.voiceId,
     canReplayLastReply: core.canReplayLastReply,
+    isReplayingLastReply: false,
   };
 }
 
