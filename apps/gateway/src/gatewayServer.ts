@@ -6,7 +6,12 @@ import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
 } from "@speechcoach/protocol";
-import { isTtsSpeed, isVoiceId, type SessionPreferences } from "@speechcoach/protocol";
+import {
+  isExpressionRegister,
+  isTtsSpeed,
+  isVoiceId,
+  type SessionPreferences,
+} from "@speechcoach/protocol";
 import type { GatewayGuardrails } from "./guardrails.js";
 import {
   createSessionRecorder,
@@ -16,6 +21,9 @@ import type {
   AuthenticatedUser,
   GatewayPersistence,
 } from "./persistence/types.js";
+import { createBubbleAssist } from "./pipeline/bubbleAssist.js";
+import { createExpressionSaver } from "./pipeline/expressionSaver.js";
+import { createTurnMemory } from "./pipeline/turnMemory.js";
 import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
 import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
 
@@ -56,13 +64,17 @@ export function attachGatewayConnection(
   let sessionId: string = randomUUID();
   let currentTurnId: string | null = null;
   let recorder: SessionRecorder | null = null;
+  let signedInUser: AuthenticatedUser | null = null;
   let releaseStreamClaim: (() => void) | null = null;
   // Without persistence configured (local mock/dev) every connection may talk right away.
   let sessionOpen = persistence === undefined;
   let closed = false;
   let closePromise: Promise<void> | null = null;
 
+  const turnMemory = createTurnMemory();
+
   const sendEvent = (event: GatewayToClientEvent) => {
+    turnMemory.observe(event);
     recorder?.observe(event);
     send(JSON.stringify(event));
   };
@@ -92,6 +104,48 @@ export function attachGatewayConnection(
         sessionId,
         turnId,
         code,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const bubbleAssist = createBubbleAssist({
+    llm: providers.llm,
+    turns: turnMemory,
+    onEvent: sendEvent,
+    onInternalError({ turnId, kind, error }) {
+      console.error("[speechcoach-gateway] bubble assist error:", {
+        sessionId,
+        turnId,
+        kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const expressionSaver = createExpressionSaver({
+    tts: providers.tts,
+    getVoice: () => session.getVoiceOutput(),
+    getAccount() {
+      const user = signedInUser;
+      const sessionRecorder = recorder;
+      if (!persistence || !user || !sessionRecorder) return null;
+      return {
+        userId: user.userId,
+        store: persistence.expressions,
+        async resolveSourceSessionId(turnId) {
+          // Only turns of this conversation: an id from anywhere else would be
+          // attributed to the wrong session.
+          if (!turnMemory.get(turnId)) return null;
+          return sessionRecorder.getSessionId();
+        },
+      };
+    },
+    onEvent: sendEvent,
+    onInternalError({ stage, error }) {
+      console.error("[speechcoach-gateway] saved expression error:", {
+        sessionId,
+        stage,
         error: error instanceof Error ? error.message : String(error),
       });
     },
@@ -154,6 +208,7 @@ export function attachGatewayConnection(
           });
           closeConnection?.();
         }) ?? null;
+      signedInUser = user;
       recorder = createSessionRecorder({
         store: persistence.store,
         user,
@@ -232,6 +287,21 @@ export function attachGatewayConnection(
           });
           break;
         }
+        case "assist.request": {
+          // Not queued: help with an earlier bubble must not wait for, or hold up, the
+          // turn in progress.
+          void bubbleAssist.handleRequest({
+            requestId: parsed.requestId,
+            turnId: parsed.turnId,
+            kind: parsed.kind,
+          });
+          break;
+        }
+        case "expression.save": {
+          // Not queued, for the same reason; saves keep their own order
+          void expressionSaver.handleSave(parsed);
+          break;
+        }
         case "turn.start": {
           currentTurnId = parsed.turnId;
           controlQueue = controlQueue.then(() => {
@@ -280,8 +350,12 @@ export function attachGatewayConnection(
         currentTurnId = null;
         releaseStreamClaim?.();
         releaseStreamClaim = null;
+        bubbleAssist.close();
+        const pendingSaves = expressionSaver.close();
         await session.close();
         await recorder?.close();
+        // Saves accepted before the hang-up still land in the user's collection
+        await pendingSaves;
       })();
       return closePromise;
     },
@@ -462,6 +536,38 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
         turnId: msg.turnId,
         suggestionIndex: msg.suggestionIndex,
       };
+    case "assist.request":
+      if (
+        !isRequestId(msg.requestId) ||
+        typeof msg.turnId !== "string" ||
+        (msg.kind !== "translation" && msg.kind !== "rewrite")
+      ) {
+        return null;
+      }
+      return {
+        type: "assist.request",
+        requestId: msg.requestId,
+        turnId: msg.turnId,
+        kind: msg.kind,
+      };
+    case "expression.save":
+      if (
+        !isRequestId(msg.requestId) ||
+        typeof msg.english !== "string" ||
+        typeof msg.chineseNote !== "string" ||
+        (msg.register !== undefined && !isExpressionRegister(msg.register)) ||
+        (msg.sourceTurnId !== undefined && typeof msg.sourceTurnId !== "string")
+      ) {
+        return null;
+      }
+      return {
+        type: "expression.save",
+        requestId: msg.requestId,
+        english: msg.english,
+        chineseNote: msg.chineseNote,
+        ...(msg.register !== undefined ? { register: msg.register } : {}),
+        ...(msg.sourceTurnId !== undefined ? { sourceTurnId: msg.sourceTurnId } : {}),
+      };
     case "turn.start":
       if (
         typeof msg.turnId !== "string" ||
@@ -501,6 +607,17 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
     default:
       return null;
   }
+}
+
+/** Ids the client makes up to match a reply to its request. */
+const MAX_REQUEST_ID_CHARS = 128;
+
+function isRequestId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_REQUEST_ID_CHARS
+  );
 }
 
 function parseSessionPreferences(

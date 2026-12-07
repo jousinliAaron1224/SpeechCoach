@@ -1,179 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ClientToGatewayMessage,
-  GatewayToClientEvent,
-} from "@speechcoach/protocol";
-import { attachGatewayConnection } from "../src/gatewayServer.js";
-import {
-  createActiveStreamRegistry,
-  createFixedWindowRateLimiter,
-  type GatewayGuardrails,
-} from "../src/guardrails.js";
+import { createFixedWindowRateLimiter } from "../src/guardrails.js";
 import { createSupabasePersistence } from "../src/persistence/supabasePersistence.js";
-import type {
-  AuthenticatedUser,
-  GatewayPersistence,
-  RecordedTurn,
-  SessionTelemetry,
-} from "../src/persistence/types.js";
-import type { TtsSynthesizeInput, VoiceProviders } from "../src/providers/types.js";
-
-const RESCUE_LINES = [
-  "Could we push it back a week? ||| 可以延後一週嗎",
-  "I'd like to delay the launch. ||| 我想延後上線",
-].join("\n");
-
-function createFakePersistence(users: Record<string, AuthenticatedUser>) {
-  const startedSessions: Array<{ userId: string; chineseRescueEnabled: boolean }> = [];
-  const recordedTurns: RecordedTurn[] = [];
-  const completedSessions: Array<{ sessionId: string; telemetry: SessionTelemetry }> = [];
-  let failWrites = false;
-  const persistence: GatewayPersistence = {
-    auth: {
-      async verifyAccessToken(token) {
-        return users[token] ?? null;
-      },
-    },
-    store: {
-      async startSession(input) {
-        if (failWrites) throw new Error("database unavailable");
-        startedSessions.push(input);
-        return `db-session-${startedSessions.length}`;
-      },
-      async recordTurn(turn) {
-        if (failWrites) throw new Error("database unavailable");
-        recordedTurns.push(turn);
-      },
-      async completeSession(input) {
-        completedSessions.push(input);
-      },
-    },
-  };
-  return {
-    persistence,
-    startedSessions,
-    recordedTurns,
-    completedSessions,
-    setFailWrites(value: boolean) {
-      failWrites = value;
-    },
-  };
-}
-
-function createClient(options: {
-  persistence?: GatewayPersistence;
-  guardrails?: GatewayGuardrails;
-  transcripts?: string[];
-  deviceKey?: string;
-}) {
-  const transcripts = [...(options.transcripts ?? [])];
-  const received: GatewayToClientEvent[] = [];
-  const ttsInputs: TtsSynthesizeInput[] = [];
-  const waiters = new Set<() => void>();
-  let connectionClosed = false;
-
-  const providers: VoiceProviders = {
-    stt: {
-      async openStream() {
-        const text = transcripts.shift() ?? "Here is my update.";
-        return {
-          sendAudio() {},
-          async finalize() {
-            return text;
-          },
-          close() {},
-        };
-      },
-    },
-    llm: {
-      async *streamReply(input) {
-        if (/[一-鿿]/.test(input.messages.at(-1)?.content ?? "")) {
-          yield RESCUE_LINES;
-          return;
-        }
-        yield "Thanks. ";
-        yield "What comes next?";
-      },
-    },
-    tts: {
-      async *synthesizeStream(input) {
-        ttsInputs.push(input);
-        yield { pcmBytes: new Uint8Array([1, 2, 3, 4]), sampleRateHz: 24_000 };
-        yield { pcmBytes: new Uint8Array([5, 6]), sampleRateHz: 24_000 };
-      },
-    },
-  };
-
-  const connection = attachGatewayConnection({
-    region: "ap-northeast-1",
-    providerMode: "mock",
-    providers,
-    persistence: options.persistence,
-    guardrails: options.guardrails,
-    deviceKey: options.deviceKey,
-    send(serialized) {
-      received.push(JSON.parse(serialized) as GatewayToClientEvent);
-      for (const wake of [...waiters]) wake();
-    },
-    closeConnection() {
-      connectionClosed = true;
-    },
-  });
-
-  const send = (msg: ClientToGatewayMessage) =>
-    connection.handleMessage(JSON.stringify(msg), false);
-
-  const waitFor = async (
-    predicate: (event: GatewayToClientEvent) => boolean,
-  ): Promise<GatewayToClientEvent> => {
-    for (;;) {
-      const hit = received.find(predicate);
-      if (hit) return hit;
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          waiters.delete(wake);
-          resolve();
-        };
-        waiters.add(wake);
-      });
-    }
-  };
-
-  let turnSeq = 0;
-  return {
-    connection,
-    received,
-    ttsInputs,
-    send,
-    waitFor,
-    isConnectionClosed: () => connectionClosed,
-    async speakTurn() {
-      turnSeq += 1;
-      const turnId = `t${turnSeq}`;
-      send({ type: "turn.start", turnId, mode: "tap", sampleRateHz: 16_000 });
-      send({ type: "turn.stop", turnId });
-      await waitFor(
-        (e) =>
-          (e.type === "turn.completed" || e.type === "rescue.suggestions") &&
-          e.turnId === turnId,
-      );
-      return turnId;
-    },
-  };
-}
-
-function guardrails(anonymousLimit = 100): GatewayGuardrails {
-  return {
-    streams: createActiveStreamRegistry(),
-    anonymousSessionStarts: createFixedWindowRateLimiter({
-      limit: anonymousLimit,
-      windowMs: 60 * 60_000,
-    }),
-  };
-}
-
-const ANON: AuthenticatedUser = { userId: "user-anon", isAnonymous: true };
-const MEMBER: AuthenticatedUser = { userId: "user-member", isAnonymous: false };
+import type { RecordedTurn } from "../src/persistence/types.js";
+import {
+  ANON,
+  MEMBER,
+  createClient,
+  createFakePersistence,
+  guardrails,
+} from "./support/gatewayTestClient.js";
 
 describe("Voice Turn Pipeline Seam: sign-in, persistence and audio cache", () => {
   it("refuses to talk without a valid sign-in when persistence is configured", async () => {
@@ -505,6 +340,7 @@ describe("Session recorder telemetry", () => {
           recorded.push(turn);
         },
         async completeSession() {},
+        async mergeAssistCache() {},
       },
       user: MEMBER,
       isChineseRescueEnabled: () => false,

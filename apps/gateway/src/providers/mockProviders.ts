@@ -5,6 +5,10 @@ import type {
   TtsProvider,
   VoiceProviders,
 } from "./types.js";
+import {
+  REWRITE_SYSTEM_PROMPT,
+  TRANSLATION_SYSTEM_PROMPT,
+} from "../pipeline/bubbleAssist.js";
 import { RESCUE_SYSTEM_PROMPT } from "../pipeline/chineseRescue.js";
 
 const SAMPLE_USER_UTTERANCES = [
@@ -16,9 +20,9 @@ const SAMPLE_USER_UTTERANCES = [
 ];
 
 const SAMPLE_RESCUE_OUTPUT = [
-  "I think we should push the launch back by a week. ||| 我認為上線應該延後一週",
-  "Could we delay the release for one more week? ||| 我們可以再延後一週發布嗎",
-  "I'd suggest postponing the rollout a little. ||| 我建議稍微延後上線",
+  "[casual] I think we should push the launch back by a week. ||| 我覺得上線應該延後一週",
+  "[formal] Could we postpone the release by one more week? ||| 我們可以再延後一週發布嗎",
+  "[formal] I would suggest delaying the rollout slightly. ||| 我建議稍微延後上線",
 ].join("\n");
 
 const SAMPLE_COACH_REPLIES = [
@@ -38,6 +42,54 @@ const SAMPLE_COACH_REPLIES = [
     "how would you reassure them?",
   ],
 ];
+
+/** Canned bubble translations, in the same order as SAMPLE_COACH_REPLIES. */
+const SAMPLE_REPLY_TRANSLATIONS = [
+  "這個主題很棒！說說你的團隊昨天完成了什麼，也可以提到需要協助的卡關事項。",
+  "說得很清楚！修正之後延遲降低了多少？上線有沒有需要提醒大家的風險？",
+  "沒問題！如果利害關係人問這會不會影響週五的發布日期，你會怎麼讓他們安心？",
+];
+const FALLBACK_REPLY_TRANSLATION = "聽起來很不錯，可以再多說一點嗎？";
+
+/** Canned dual-register rewrites, in the same order as SAMPLE_USER_UTTERANCES. */
+const SAMPLE_REWRITE_OUTPUTS = [
+  [
+    "[formal] I would like to practise delivering a concise sprint update to our global team. ||| 對主管或跨國團隊說明來意時的禮貌說法",
+    "[casual] I want to get better at giving quick sprint updates to the team. ||| 和同事聊天時的輕鬆說法",
+  ],
+  [
+    "[formal] We resolved the payment API latency issue yesterday and are deploying the fix today. ||| 正式進度報告時的說法",
+    "[casual] We sorted out the payment API slowdown yesterday, and the fix goes out today. ||| 站會上跟同事更新進度的口吻",
+  ],
+  [
+    "[formal] Would you mind asking me a follow-up question, as an engineering manager would? ||| 客氣地請對方幫忙時使用",
+    "[casual] Can you throw me a follow-up question like an engineering manager would? ||| 和熟悉的同事練習時的說法",
+  ],
+  [
+    "[formal] I would suggest postponing the launch by one week. ||| 向主管或客戶提出建議時的說法",
+    "[casual] I think we should push the launch back a week. ||| 和同事討論時的直接說法",
+  ],
+].map((lines) => lines.join("\n"));
+const FALLBACK_REWRITE_OUTPUT = [
+  "[formal] I would like to share a quick update with you. ||| 對主管或客戶開場時的禮貌說法",
+  "[casual] Let me give you a quick update. ||| 和同事開場時的輕鬆說法",
+].join("\n");
+
+function pickCannedAssistOutput(systemPrompt: string, request: string): string | null {
+  if (systemPrompt === TRANSLATION_SYSTEM_PROMPT) {
+    const replyIdx = SAMPLE_COACH_REPLIES.findIndex(
+      (parts) => parts.join("").trim() === request.trim(),
+    );
+    return SAMPLE_REPLY_TRANSLATIONS[replyIdx] ?? FALLBACK_REPLY_TRANSLATION;
+  }
+  if (systemPrompt === REWRITE_SYSTEM_PROMPT) {
+    const utteranceIdx = SAMPLE_USER_UTTERANCES.findIndex((utterance) =>
+      request.includes(utterance),
+    );
+    return SAMPLE_REWRITE_OUTPUTS[utteranceIdx] ?? FALLBACK_REWRITE_OUTPUT;
+  }
+  return null;
+}
 
 export function createMockVoiceProviders(): VoiceProviders {
   let turnCounter = 0;
@@ -70,6 +122,15 @@ export function createMockVoiceProviders(): VoiceProviders {
       if (input.systemPrompt === RESCUE_SYSTEM_PROMPT) {
         await sleep(110, input.signal);
         if (!input.signal.aborted) yield SAMPLE_RESCUE_OUTPUT;
+        return;
+      }
+      const cannedAssist = pickCannedAssistOutput(
+        input.systemPrompt,
+        input.messages.at(-1)?.content ?? "",
+      );
+      if (cannedAssist !== null) {
+        await sleep(90, input.signal);
+        if (!input.signal.aborted) yield cannedAssist;
         return;
       }
       const replyIdx =

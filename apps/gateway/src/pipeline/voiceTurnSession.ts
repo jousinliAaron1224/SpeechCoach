@@ -70,6 +70,8 @@ export interface VoiceTurnSession {
   isChineseRescueEnabled(): boolean;
   /** Changes the voice and/or speaking rate for everything synthesized from now on. */
   setVoiceOutput(change: VoiceOutputOptions): void;
+  /** The voice and speaking rate currently in effect. */
+  getVoiceOutput(): VoiceOutputOptions | undefined;
   auditionRescueSuggestion(input: {
     requestId: string;
     turnId: string;
@@ -506,6 +508,10 @@ export function createVoiceTurnSession(
       voice = { ...voice, ...change };
       // Cached previews were synthesized with the previous voice settings
       latestRescueTurn?.auditionAudioCache.clear();
+    },
+
+    getVoiceOutput() {
+      return voice;
     },
 
     async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {

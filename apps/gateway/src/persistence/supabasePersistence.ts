@@ -2,11 +2,15 @@ import { encodePcm16MonoWav } from "@speechcoach/protocol";
 import type {
   AuthVerifier,
   GatewayPersistence,
+  SavedExpressionRef,
+  SavedExpressionStore,
   SessionStore,
   SessionTelemetry,
 } from "./types.js";
 
 export const TTS_AUDIO_BUCKET = "tts-audio";
+/** Folder inside each user's part of the bucket that holds saved expression audio. */
+export const SAVED_EXPRESSION_AUDIO_FOLDER = "saved";
 
 export interface SupabasePersistenceConfig {
   url: string;
@@ -61,6 +65,29 @@ export function createSupabasePersistence(
     );
   };
 
+  /** Stores PCM as a WAV object in the private audio bucket; returns the object path. */
+  const uploadWav = async (
+    pathSegments: string[],
+    audio: { pcmBytes: Uint8Array; sampleRateHz: number },
+    action: string,
+  ): Promise<string> => {
+    const audioPath = pathSegments.map(encodeURIComponent).join("/");
+    const wavBytes = encodePcm16MonoWav(audio.pcmBytes, audio.sampleRateHz);
+    await expectOk(
+      await fetchImpl(`${baseUrl}/storage/v1/object/${TTS_AUDIO_BUCKET}/${audioPath}`, {
+        method: "POST",
+        headers: {
+          ...serviceHeaders,
+          "Content-Type": "audio/wav",
+          "x-upsert": "true",
+        },
+        body: Buffer.from(wavBytes),
+      }),
+      action,
+    );
+    return audioPath;
+  };
+
   const auth: AuthVerifier = {
     async verifyAccessToken(accessToken) {
       const response = await fetchImpl(`${baseUrl}/auth/v1/user`, {
@@ -103,26 +130,9 @@ export function createSupabasePersistence(
     async recordTurn(turn) {
       let audioPath: string | null = null;
       if (turn.assistantAudio) {
-        audioPath = [turn.userId, turn.sessionId, `${turn.turnId}.wav`]
-          .map(encodeURIComponent)
-          .join("/");
-        const wavBytes = encodePcm16MonoWav(
-          turn.assistantAudio.pcmBytes,
-          turn.assistantAudio.sampleRateHz,
-        );
-        await expectOk(
-          await fetchImpl(
-            `${baseUrl}/storage/v1/object/${TTS_AUDIO_BUCKET}/${audioPath}`,
-            {
-              method: "POST",
-              headers: {
-                ...serviceHeaders,
-                "Content-Type": "audio/wav",
-                "x-upsert": "true",
-              },
-              body: Buffer.from(wavBytes),
-            },
-          ),
+        audioPath = await uploadWav(
+          [turn.userId, turn.sessionId, `${turn.turnId}.wav`],
+          turn.assistantAudio,
           "audio cache upload",
         );
       }
@@ -182,9 +192,120 @@ export function createSupabasePersistence(
         "session completion",
       );
     },
+
+    async mergeAssistCache({ sessionId, turnId, role, patch }) {
+      // A database function, because a plain PATCH would replace the whole jsonb value
+      await expectOk(
+        await fetchImpl(`${baseUrl}/rest/v1/rpc/merge_message_assist_cache`, {
+          method: "POST",
+          headers: { ...serviceHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            p_session_id: sessionId,
+            p_turn_id: turnId,
+            p_role: role,
+            p_patch: patch,
+          }),
+        }),
+        "assist cache merge",
+      );
+    },
   };
 
-  return { auth, store };
+  const savedExpressionRef = (row: unknown): SavedExpressionRef | null => {
+    const { id, audio_path: audioPath } = (row ?? {}) as {
+      id?: unknown;
+      audio_path?: unknown;
+    };
+    if (typeof id !== "string" || id.length === 0) return null;
+    return { id, hasAudio: typeof audioPath === "string" && audioPath.length > 0 };
+  };
+
+  const findSavedExpression = async (
+    userId: string,
+    english: string,
+  ): Promise<SavedExpressionRef | null> => {
+    const response = await expectOk(
+      await fetchImpl(
+        `${baseUrl}/rest/v1/saved_expressions` +
+          `?user_id=eq.${encodeURIComponent(userId)}` +
+          `&english=eq.${encodeURIComponent(english)}` +
+          "&select=id,audio_path&limit=1",
+        { headers: serviceHeaders },
+      ),
+      "saved expression lookup",
+    );
+    const rows = (await response.json()) as unknown;
+    return Array.isArray(rows) ? savedExpressionRef(rows[0]) : null;
+  };
+
+  const expressions: SavedExpressionStore = {
+    async findOrCreateSavedExpression(input) {
+      const existing = await findSavedExpression(input.userId, input.english);
+      if (existing) return existing;
+
+      const response = await fetchImpl(
+        `${baseUrl}/rest/v1/saved_expressions?select=id,audio_path`,
+        {
+          method: "POST",
+          headers: {
+            ...serviceHeaders,
+            "Content-Type": "application/json",
+            Prefer: "return=representation",
+          },
+          body: JSON.stringify({
+            user_id: input.userId,
+            english: input.english,
+            chinese_note: input.chineseNote,
+            register: input.register,
+            source_session_id: input.sourceSessionId,
+            source_turn_id: input.sourceTurnId,
+          }),
+        },
+      );
+      if (response.status === 409) {
+        // unique (user_id, english): another save of the same sentence got in first
+        const winner = await findSavedExpression(input.userId, input.english);
+        if (winner) return winner;
+      }
+      await expectOk(response, "saved expression insert");
+      const rows = (await response.json()) as unknown;
+      const created = Array.isArray(rows) ? savedExpressionRef(rows[0]) : null;
+      if (!created) {
+        throw new Error("Supabase saved expression insert returned no row");
+      }
+      return created;
+    },
+
+    async attachSavedExpressionAudio({ userId, expressionId, audio }) {
+      const audioPath = await uploadWav(
+        [userId, SAVED_EXPRESSION_AUDIO_FOLDER, `${expressionId}.wav`],
+        audio,
+        "saved expression audio upload",
+      );
+      await expectOk(
+        await fetchImpl(
+          `${baseUrl}/rest/v1/saved_expressions` +
+            `?id=eq.${encodeURIComponent(expressionId)}` +
+            `&user_id=eq.${encodeURIComponent(userId)}`,
+          {
+            method: "PATCH",
+            headers: {
+              ...serviceHeaders,
+              "Content-Type": "application/json",
+              Prefer: "return=minimal",
+            },
+            body: JSON.stringify({
+              audio_path: audioPath,
+              audio_sample_rate_hz: audio.sampleRateHz,
+            }),
+          },
+        ),
+        "saved expression audio link",
+      );
+    },
+  };
+
+  return { auth, store, expressions };
 }
 
 export function createPersistenceFromEnv(

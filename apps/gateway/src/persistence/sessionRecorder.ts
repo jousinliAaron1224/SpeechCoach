@@ -1,6 +1,7 @@
 import type { GatewayToClientEvent } from "@speechcoach/protocol";
 import type {
   AuthenticatedUser,
+  MessageAssistCache,
   SessionStore,
   SessionTelemetry,
 } from "./types.js";
@@ -8,6 +9,11 @@ import type {
 export interface SessionRecorder {
   /** Feed every event sent to the client; persistence happens as a side effect. */
   observe(event: GatewayToClientEvent): void;
+  /**
+   * The database id of this conversation, or null when nothing has been recorded yet
+   * (or the session could not be opened). Never opens a session by itself.
+   */
+  getSessionId(): Promise<string | null>;
   /** Flushes pending writes and marks the session completed if it ever started. */
   close(): Promise<void>;
 }
@@ -22,7 +28,8 @@ export interface CreateSessionRecorderOptions {
 
 /**
  * Watches the gateway's outgoing event stream and writes sessions, messages, cached reply
- * audio and cost telemetry. Storage problems are reported, never surfaced to the conversation.
+ * audio, bubble help and cost telemetry. Storage problems are reported, never surfaced to
+ * the conversation.
  */
 export function createSessionRecorder(
   options: CreateSessionRecorderOptions,
@@ -80,6 +87,39 @@ export function createSessionRecorder(
     audioByTurn.delete(turnId);
   };
 
+  /** Bubble help already written (or being written) to its message, by kind and turn. */
+  const storedAssist = new Set<string>();
+
+  /**
+   * Best effort and off the reply path: the answer already went to the client. Queued
+   * behind the turn's own write, so the message row exists by the time this runs.
+   */
+  const storeAssist = (
+    turnId: string,
+    role: "user" | "assistant",
+    patch: MessageAssistCache,
+  ) => {
+    const startedSession = sessionIdPromise;
+    if (startedSession === null) return;
+    const key = `${role}:${turnId}`;
+    if (storedAssist.has(key)) return;
+    storedAssist.add(key);
+    enqueue(async () => {
+      try {
+        await store.mergeAssistCache({
+          sessionId: await startedSession,
+          turnId,
+          role,
+          patch,
+        });
+      } catch (error) {
+        // Not stored: the next tap on the same bubble tries again
+        storedAssist.delete(key);
+        throw error;
+      }
+    });
+  };
+
   return {
     observe(event) {
       switch (event.type) {
@@ -135,12 +175,29 @@ export function createSessionRecorder(
           });
           break;
         }
+        case "assist.translation": {
+          storeAssist(event.turnId, "assistant", { translation: event.translation });
+          break;
+        }
+        case "assist.rewrite": {
+          storeAssist(event.turnId, "user", { rewrite: event.suggestions });
+          break;
+        }
         case "turn.error": {
           if (event.turnId) forgetTurn(event.turnId);
           break;
         }
         default:
           break;
+      }
+    },
+
+    async getSessionId() {
+      if (sessionIdPromise === null) return null;
+      try {
+        return await sessionIdPromise;
+      } catch {
+        return null;
       }
     },
 

@@ -5,6 +5,10 @@ import type {
 } from "@speechcoach/protocol";
 import { createVoiceTurnSession } from "../src/pipeline/voiceTurnSession.js";
 import { attachGatewayConnection } from "../src/gatewayServer.js";
+import {
+  RESCUE_SYSTEM_PROMPT,
+  parseRescueSuggestions,
+} from "../src/pipeline/chineseRescue.js";
 import { createMockVoiceProviders } from "../src/providers/mockProviders.js";
 import type {
   LlmProvider,
@@ -227,6 +231,85 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
     ]);
   });
 
+  it("labels each suggestion as formal workplace wording or casual talk between colleagues when the model says which it is", async () => {
+    const h = createScriptedHarness({
+      transcripts: ["延後上線怎麼說"],
+      rescueOutput: [
+        "[formal] I would like to propose postponing the launch by a week. ||| 我想提議延後一週上線",
+        "[casual] Can we push the launch back a week? ||| 我們可以晚一週上線嗎",
+        "[casual] Let's give it one more week. ||| 再給它一個禮拜吧",
+      ].join("\n"),
+    });
+    h.session.setChineseRescueEnabled(true);
+
+    await h.runTurn("turn-1");
+
+    const rescue = h.events.find((e) => e.type === "rescue.suggestions");
+    expect(rescue?.type === "rescue.suggestions" && rescue.suggestions).toEqual([
+      {
+        english: "I would like to propose postponing the launch by a week.",
+        chineseMeaning: "我想提議延後一週上線",
+        register: "formal",
+      },
+      {
+        english: "Can we push the launch back a week?",
+        chineseMeaning: "我們可以晚一週上線嗎",
+        register: "casual",
+      },
+      {
+        english: "Let's give it one more week.",
+        chineseMeaning: "再給它一個禮拜吧",
+        register: "casual",
+      },
+    ]);
+
+    // The model is asked for the labels and for a mix of both tones
+    const rescueCall = h.llmCalls[0]!;
+    expect(rescueCall.systemPrompt).toBe(RESCUE_SYSTEM_PROMPT);
+    expect(RESCUE_SYSTEM_PROMPT).toContain("[formal]");
+    expect(RESCUE_SYSTEM_PROMPT).toContain("[casual]");
+    expect(RESCUE_SYSTEM_PROMPT).toMatch(/at least one of each/i);
+  });
+
+  it("stays tolerant about tone labels: unlabelled lines still parse, label spelling may vary, and an odd label never costs the user a suggestion", () => {
+    const parsed = parseRescueSuggestions(
+      [
+        "Let me rephrase that. ||| 讓我換個說法",
+        "1. [Formal] Could you give me a moment? ||| 可以給我一點時間嗎",
+        "- (casual) Hang on a sec. ||| 等我一下",
+      ].join("\n"),
+    );
+    expect(parsed).toEqual([
+      { english: "Let me rephrase that.", chineseMeaning: "讓我換個說法" },
+      {
+        english: "Could you give me a moment?",
+        chineseMeaning: "可以給我一點時間嗎",
+        register: "formal",
+      },
+      { english: "Hang on a sec.", chineseMeaning: "等我一下", register: "casual" },
+    ]);
+    // Unlabelled suggestions carry no register key at all
+    expect(Object.keys(parsed[0]!)).toEqual(["english", "chineseMeaning"]);
+
+    expect(
+      parseRescueSuggestions(
+        [
+          "[neutral] What I mean is this. ||| 我的意思是這樣",
+          "【正式】 I would appreciate your patience. ||| 感謝您的耐心",
+          "casual: Bear with me. ||| 等我一下下",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      { english: "What I mean is this.", chineseMeaning: "我的意思是這樣" },
+      {
+        english: "I would appreciate your patience.",
+        chineseMeaning: "感謝您的耐心",
+        register: "formal",
+      },
+      { english: "Bear with me.", chineseMeaning: "等我一下下", register: "casual" },
+    ]);
+  });
+
   it("reports a recoverable error instead of a broken card when fewer than 2 usable suggestions come back", async () => {
     const h = createScriptedHarness({
       transcripts: ["這個怎麼說", "Okay, let me try again."],
@@ -436,6 +519,10 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
       expect(rescue.turnId).toBe("t4");
       expect(rescue.suggestions.length).toBeGreaterThanOrEqual(2);
       expect(rescue.suggestions.length).toBeLessThanOrEqual(3);
+      // Offline mode shows both tones too
+      expect(rescue.suggestions.map((s) => s.register)).toEqual(
+        expect.arrayContaining(["formal", "casual"]),
+      );
       expect(received.some((e) => e.type === "turn.completed" && e.turnId === "t4")).toBe(false);
 
       send({
