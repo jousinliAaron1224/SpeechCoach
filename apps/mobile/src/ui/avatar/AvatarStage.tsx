@@ -28,6 +28,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import Svg, { Ellipse, Path, Rect } from "react-native-svg";
+import type { VoiceGender } from "@speechcoach/protocol";
 import type { ConversationPhase } from "../../session/createConversationController";
 import { colors, effects, radii, springs } from "../theme";
 import {
@@ -36,7 +37,6 @@ import {
   AVATAR_VIEWBOX,
   HAIR,
   HALO_CENTRE,
-  HALO_WIDTH_SHARE,
   HEAD,
   MOTION,
   NECK,
@@ -45,17 +45,15 @@ import {
   avatarWidth,
   breath,
   headPivotOffset,
-  mixHex,
   motionWeightsFor,
   ripple,
   speechBob,
   swing,
-  type AvatarGender,
 } from "./avatarModel";
 
 export interface AvatarStageProps {
   /** Gender of the AI voice; only the hair silhouette changes. */
-  gender: AvatarGender;
+  gender: VoiceGender;
   phase: ConversationPhase;
   /** Space covered by the floating top bar. */
   topPadding: number;
@@ -63,16 +61,11 @@ export interface AvatarStageProps {
   bottomPadding: number;
 }
 
-/**
- * Three warm, flat tones derived from the theme (no new tokens): forest-green hair,
- * a light warm-sand skin (canvas mixed with warm gold) with a deeper shade for the
- * neck, and a soft sage top (canvas mixed with the brand green).
- */
 const PALETTE = {
-  hair: colors.brandPrimary,
-  skin: mixHex(colors.canvas, colors.accentWarmGold, 0.34),
-  skinShade: mixHex(colors.canvas, colors.accentWarmGold, 0.46),
-  shirt: mixHex(colors.canvas, colors.brandPrimary, 0.4),
+  hair: colors.avatarHair,
+  skin: colors.avatarSkin,
+  skinShade: colors.avatarSkinShade,
+  shirt: colors.avatarShirt,
 } as const;
 
 /** The halo behind the bust takes the colour of the turn, matching the mic button. */
@@ -120,7 +113,7 @@ export const AvatarStage = memo(function AvatarStage({
   const sway = useSharedValue(0);
   const lean = useSharedValue(0);
   const haloColor = useSharedValue<string>(HALO_COLORS[phase]);
-  const haloOpacity = useSharedValue(1);
+  const haloOpacity = useSharedValue(phase === "idle" ? HALO_IDLE_OPACITY : 1);
   const rippleVisibility = useSharedValue(0);
 
   // One UI-thread clock drives every loop, so the motions stay in step and blend.
@@ -134,8 +127,9 @@ export const AvatarStage = memo(function AvatarStage({
   );
   const frameCallback = useFrameCallback(tick, false);
   useEffect(() => {
-    frameCallback.setActive(!reduceMotion);
-  }, [frameCallback, reduceMotion]);
+    // While listening the character holds still, so the clock rests too
+    frameCallback.setActive(!reduceMotion && phase !== "recording");
+  }, [frameCallback, reduceMotion, phase]);
 
   // Movement: spring each motion's strength toward the new turn's, so states melt
   // into each other. Under Reduce Motion everything rests at zero.
@@ -181,7 +175,7 @@ export const AvatarStage = memo(function AvatarStage({
     };
   }, [phase, reduceMotion, haloColor, haloOpacity, rippleVisibility]);
 
-  const haloSize = width * HALO_WIDTH_SHARE;
+  const haloSize = width;
   const unit = width / AVATAR_VIEWBOX.width;
   const haloFrame = {
     width: haloSize,

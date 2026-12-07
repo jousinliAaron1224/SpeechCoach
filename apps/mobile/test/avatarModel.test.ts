@@ -10,7 +10,6 @@ import {
   avatarWidth,
   breath,
   headPivotOffset,
-  mixHex,
   motionWeightsFor,
   ripple,
   speechBob,
@@ -123,13 +122,6 @@ describe("shapes and helpers", () => {
   it("turns the head around the top of the neck at every size", () => {
     expect(headPivotOffset(200)).toEqual({ x: 0, y: 28 });
     expect(headPivotOffset(100)).toEqual({ x: 0, y: 14 });
-  });
-
-  it("mixes theme colours into opaque tones", () => {
-    expect(mixHex("#000000", "#FFFFFF", 0)).toBe("rgb(0, 0, 0)");
-    expect(mixHex("#000000", "#FFFFFF", 1)).toBe("rgb(255, 255, 255)");
-    expect(mixHex("#F8F6F1", "#1E4D42", 0.5)).toBe("rgb(139, 162, 154)");
-    expect(() => mixHex("red", "#FFFFFF", 0.5)).toThrow();
   });
 
   it("describes every turn in Traditional Chinese for screen readers", () => {

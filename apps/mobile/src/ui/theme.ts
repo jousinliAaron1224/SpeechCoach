@@ -33,6 +33,12 @@ export const colors = {
   accentWarmGold: "#C4842D",
   accentWarmGoldSoft: "#FDF4E7",
 
+  // Voice-only character: flat tones, no outlines.
+  avatarHair: "#1E4D42",
+  avatarSkin: "#E6CFAE",
+  avatarSkinShade: "#E0C297",
+  avatarShirt: "#A1B2AB",
+
   hairline: "rgba(26, 36, 33, 0.08)",
   /** Only while the finger is inside the swipe-to-cancel zone. */
   danger: "#B83B2A",

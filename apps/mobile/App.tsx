@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { ReduceMotion, ReducedMotionConfig } from "react-native-reanimated";
@@ -49,11 +49,21 @@ export default function App() {
 
   const controllerRef = useRef<ConversationController | null>(null);
 
-  const displayModeStore = useMemo(() => {
-    const store = createDisplayModeStore({ storage: AsyncStorage });
-    void store.load();
-    return store;
-  }, []);
+  const displayModeStore = useMemo(
+    () => createDisplayModeStore({ storage: AsyncStorage }),
+    [],
+  );
+  // The screen waits for the remembered mode, so it never opens in the wrong one.
+  const [displayModeReady, setDisplayModeReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void displayModeStore.load().finally(() => {
+      if (!cancelled) setDisplayModeReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [displayModeStore]);
 
   const account = useMemo(
     () =>
@@ -122,12 +132,14 @@ export default function App() {
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         {/* Movement follows the system's Reduce Motion setting everywhere. */}
         <ReducedMotionConfig mode={ReduceMotion.System} />
-        <ConversationScreen
-          controller={controller}
-          account={account}
-          displayModeStore={displayModeStore}
-          gatewayUrl={gatewayUrl}
-        />
+        {displayModeReady ? (
+          <ConversationScreen
+            controller={controller}
+            account={account}
+            displayModeStore={displayModeStore}
+            gatewayUrl={gatewayUrl}
+          />
+        ) : null}
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

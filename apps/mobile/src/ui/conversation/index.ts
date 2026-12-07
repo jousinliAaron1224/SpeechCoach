@@ -4,4 +4,5 @@ export {
   type ConversationTopBarProps,
 } from "./ConversationTopBar";
 export { MessageList, type MessageListProps } from "./MessageList";
+export { PlaybackActions, type PlaybackActionsProps } from "./PlaybackActions";
 export { NoticeBanner, type NoticeBannerProps } from "./NoticeBanner";

@@ -21,22 +21,22 @@ describe("Conversation display mode", () => {
     const storage = createFakeStorage();
     const store = createDisplayModeStore({ storage });
     await store.load();
-    expect(store.getMode()).toBe("transcript");
+    expect(store.getState()).toBe("transcript");
 
     let notified = 0;
     store.subscribe(() => (notified += 1));
     store.toggle();
-    expect(store.getMode()).toBe("voiceOnly");
+    expect(store.getState()).toBe("voiceOnly");
     expect(notified).toBe(1);
 
     const nextLaunch = createDisplayModeStore({ storage });
     await nextLaunch.load();
-    expect(nextLaunch.getMode()).toBe("voiceOnly");
+    expect(nextLaunch.getState()).toBe("voiceOnly");
 
     nextLaunch.toggle();
     const thirdLaunch = createDisplayModeStore({ storage });
     await thirdLaunch.load();
-    expect(thirdLaunch.getMode()).toBe("transcript");
+    expect(thirdLaunch.getState()).toBe("transcript");
   });
 
   it("falls back to the transcript when the stored value is unreadable or storage fails", async () => {
@@ -44,7 +44,7 @@ describe("Conversation display mode", () => {
       storage: createFakeStorage({ "speechcoach.displayMode": "hologram" }),
     });
     await garbled.load();
-    expect(garbled.getMode()).toBe("transcript");
+    expect(garbled.getState()).toBe("transcript");
 
     const broken = createFakeStorage();
     broken.getItem = async () => {
@@ -53,10 +53,10 @@ describe("Conversation display mode", () => {
     broken.failWrites = true;
     const store = createDisplayModeStore({ storage: broken });
     await store.load();
-    expect(store.getMode()).toBe("transcript");
+    expect(store.getState()).toBe("transcript");
     // The switch still works for this launch even though it cannot be saved
     store.toggle();
-    expect(store.getMode()).toBe("voiceOnly");
+    expect(store.getState()).toBe("voiceOnly");
   });
 
   it("keeps a choice made while the saved one was still loading", async () => {
@@ -65,6 +65,34 @@ describe("Conversation display mode", () => {
     const loading = store.load();
     store.toggle();
     await loading;
-    expect(store.getMode()).toBe("voiceOnly");
+    expect(store.getState()).toBe("voiceOnly");
+  });
+
+  it("remembers the mode on screen when quick switches reach storage slowly", async () => {
+    const items = new Map<string, string>();
+    const releases: Array<() => void> = [];
+    const storage = {
+      async getItem(key: string) {
+        return items.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        return new Promise<void>((resolve) => {
+          releases.push(() => {
+            items.set(key, value);
+            resolve();
+          });
+        });
+      },
+    };
+    const store = createDisplayModeStore({ storage });
+    store.toggle();
+    store.toggle();
+    store.toggle();
+    expect(store.getState()).toBe("voiceOnly");
+    while (releases.length > 0) {
+      releases.shift()!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(items.get("speechcoach.displayMode")).toBe("voiceOnly");
   });
 });

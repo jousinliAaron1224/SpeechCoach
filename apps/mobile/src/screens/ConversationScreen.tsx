@@ -21,6 +21,7 @@ import {
   ConversationTopBar,
   MessageList,
   NoticeBanner,
+  PlaybackActions,
 } from "../ui/conversation";
 import { DevTelemetryHud } from "../ui/dev";
 import { RescueSheet } from "../ui/rescue/RescueSheet";
@@ -59,8 +60,8 @@ export function ConversationScreen({
 
   const displayMode = useSyncExternalStore(
     displayModeStore.subscribe,
-    displayModeStore.getMode,
-    displayModeStore.getMode,
+    displayModeStore.getState,
+    displayModeStore.getState,
   );
 
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -113,7 +114,7 @@ export function ConversationScreen({
           gender={voiceGenderOf(state.voiceId)}
           phase={state.phase}
           topPadding={topBarHeight + noticeHeight}
-          bottomPadding={listBottomPadding}
+          bottomPadding={dockHeight + sizes.minTouchTarget}
         />
       ) : (
         <MessageList
@@ -129,6 +130,19 @@ export function ConversationScreen({
           bottomPadding={listBottomPadding}
         />
       )}
+
+      {displayMode === "voiceOnly" && state.canReplayLastReply ? (
+        <View style={[styles.voiceOnlyActions, { bottom: dockHeight }]}>
+          <PlaybackActions
+            canReplay
+            isReplaying={state.isReplayingLastReply}
+            replayAvailableNow={state.phase === "idle"}
+            ttsSpeed={state.ttsSpeed}
+            onReplay={controller.replayLastReply}
+            onSelectTtsSpeed={controller.setTtsSpeed}
+          />
+        </View>
+      ) : null}
 
       <ConversationTopBar
         title={SCREEN_TITLE}
@@ -234,6 +248,14 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.canvas,
+  },
+  // Hear it again and speaking speed, between the character and the dock.
+  voiceOnlyActions: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    pointerEvents: "box-none",
   },
   // Floats just under the top bar; only the notice card itself takes touches.
   notice: {

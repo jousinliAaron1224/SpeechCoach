@@ -12,7 +12,7 @@ export interface KeyValueStorage {
 export interface DisplayModeStore {
   /** Reads the remembered choice; safe to call once at launch. */
   load(): Promise<void>;
-  getMode(): ConversationDisplayMode;
+  getState(): ConversationDisplayMode;
   subscribe(listener: () => void): () => void;
   toggle(): void;
 }
@@ -27,6 +27,28 @@ export function createDisplayModeStore(options: {
   let mode: ConversationDisplayMode = DEFAULT_MODE;
   let chosenThisLaunch = false;
   const listeners = new Set<() => void>();
+  let writing = false;
+  let writeAgain = false;
+
+  // One write at a time, so quick switches can never land out of order.
+  // Remembering is best effort; the switch itself must never fail.
+  const remember = () => {
+    if (writing) {
+      writeAgain = true;
+      return;
+    }
+    writing = true;
+    void storage
+      .setItem(STORAGE_KEY, mode)
+      .catch(() => {})
+      .finally(() => {
+        writing = false;
+        if (writeAgain) {
+          writeAgain = false;
+          remember();
+        }
+      });
+  };
 
   const setMode = (next: ConversationDisplayMode) => {
     if (next === mode) return;
@@ -41,7 +63,7 @@ export function createDisplayModeStore(options: {
       if (chosenThisLaunch) return;
       if (stored === "transcript" || stored === "voiceOnly") setMode(stored);
     },
-    getMode: () => mode,
+    getState: () => mode,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -51,8 +73,7 @@ export function createDisplayModeStore(options: {
     toggle() {
       chosenThisLaunch = true;
       setMode(mode === "transcript" ? "voiceOnly" : "transcript");
-      // Remembering is best effort; the switch itself must never fail
-      void storage.setItem(STORAGE_KEY, mode).catch(() => {});
+      remember();
     },
   };
 }

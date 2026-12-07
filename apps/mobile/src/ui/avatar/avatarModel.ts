@@ -7,8 +7,8 @@
  * a flat head, hair, neck and shoulders only.
  */
 
-export type AvatarGender = "female" | "male";
-export type AvatarPhase = "idle" | "recording" | "processing" | "playing";
+import type { VoiceGender } from "@speechcoach/protocol";
+import type { ConversationPhase } from "../../session/createConversationController";
 
 /** The drawing box every bust shape is written in. */
 export const AVATAR_VIEWBOX = { width: 200, height: 220 } as const;
@@ -32,8 +32,6 @@ export const SHOULDERS_PATH =
 export const HEAD_PIVOT = { x: 100, y: 138 } as const;
 /** Centre of the halo and the sound ripples: just behind the head. */
 export const HALO_CENTRE = { x: 100, y: 100 } as const;
-/** Halo diameter, as a share of the bust width. */
-export const HALO_WIDTH_SHARE = 1;
 
 interface HairShapes {
   /** Drawn behind the shoulders and neck (long hair), or absent. */
@@ -46,7 +44,7 @@ interface HairShapes {
  * The only difference between the two characters is the hair silhouette: long hair
  * that frames the head and rests on the shoulders, or a short cut with a swept fringe.
  */
-export const HAIR: Record<AvatarGender, HairShapes> = {
+export const HAIR: Record<VoiceGender, HairShapes> = {
   female: {
     back:
       "M40 100 C40 52 68 30 100 30 C132 30 160 52 160 100 V158 " +
@@ -108,14 +106,14 @@ export interface MotionWeights {
   lean: number;
 }
 
-const PHASE_WEIGHTS: Record<AvatarPhase, MotionWeights> = {
+const PHASE_WEIGHTS: Record<ConversationPhase, MotionWeights> = {
   idle: { breathe: 1, talk: 0, sway: 0, lean: 0 },
   recording: { breathe: 0, talk: 0, sway: 0, lean: 1 },
   processing: { breathe: 0.4, talk: 0, sway: 1, lean: 0 },
   playing: { breathe: 0.3, talk: 1, sway: 0, lean: 0 },
 };
 
-export function motionWeightsFor(phase: AvatarPhase): MotionWeights {
+export function motionWeightsFor(phase: ConversationPhase): MotionWeights {
   return PHASE_WEIGHTS[phase];
 }
 
@@ -246,28 +244,8 @@ export function headPivotOffset(width: number): { x: number; y: number } {
   };
 }
 
-/**
- * Mixes two `#RRGGBB` colours: `amount` 0 gives `from`, 1 gives `to`. Used to derive
- * the avatar's opaque tones from the theme's tokens without adding new ones.
- */
-export function mixHex(from: string, to: string, amount: number): string {
-  const a = parseHex(from);
-  const b = parseHex(to);
-  const t = Math.min(1, Math.max(0, amount));
-  const channel = (index: number) =>
-    Math.round(a[index]! + (b[index]! - a[index]!) * t);
-  return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`;
-}
-
-function parseHex(hex: string): [number, number, number] {
-  const match = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!match) throw new Error(`Expected a #RRGGBB colour, got ${hex}`);
-  const value = parseInt(match[1]!, 16);
-  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
-}
-
 /** Screen-reader description of what the character is doing (no visible text). */
-export const AVATAR_ACCESSIBILITY_LABELS: Record<AvatarPhase, string> = {
+export const AVATAR_ACCESSIBILITY_LABELS: Record<ConversationPhase, string> = {
   idle: "AI 夥伴正在等你開口",
   recording: "AI 夥伴正在聆聽",
   processing: "AI 夥伴正在思考",
