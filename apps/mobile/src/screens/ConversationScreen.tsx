@@ -1,0 +1,221 @@
+/**
+ * Conversation stage: the message list fills the screen, the top bar floats over its
+ * top and the voice dock over its bottom. The list is padded by the measured heights
+ * of whatever floats over it, so nothing a learner needs to read is ever covered.
+ *
+ * Composition only: every piece is presentational and the conversation controller
+ * owns the behaviour. Must be rendered under `GestureHandlerRootView` and
+ * `SafeAreaProvider` (see App.tsx).
+ */
+import { StatusBar } from "expo-status-bar";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { AccountController } from "../auth/createAccountController";
+import type { ConversationController } from "../session/createConversationController";
+import {
+  ConversationTopBar,
+  MessageList,
+  NoticeBanner,
+} from "../ui/conversation";
+import { DevTelemetryHud } from "../ui/dev";
+import { RescueSheet } from "../ui/rescue/RescueSheet";
+import { colors, sizes, spacing } from "../ui/theme";
+import { VoiceDock } from "../ui/voice/VoiceDock";
+import { SettingsSheet } from "./SettingsSheet";
+
+export interface ConversationScreenProps {
+  controller: ConversationController;
+  account: AccountController;
+  /** Shown only in the hidden developer panel. */
+  gatewayUrl: string;
+}
+
+const SCREEN_TITLE = "自由對話";
+
+// First-frame guesses, replaced as soon as the bar and the dock report their real
+// heights; they only keep the first paint from starting underneath them.
+const ESTIMATED_TOP_BAR_HEIGHT = sizes.minTouchTarget + spacing.md;
+const ESTIMATED_DOCK_HEIGHT = 244;
+
+export function ConversationScreen({
+  controller,
+  account,
+  gatewayUrl,
+}: ConversationScreenProps) {
+  const insets = useSafeAreaInsets();
+  const state = useSyncExternalStore(
+    controller.subscribe,
+    controller.getState,
+    controller.getState,
+  );
+
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [devPanelVisible, setDevPanelVisible] = useState(false);
+
+  const [topBarHeight, setTopBarHeight] = useState(
+    () => insets.top + ESTIMATED_TOP_BAR_HEIGHT,
+  );
+  const [dockHeight, setDockHeight] = useState(
+    () => insets.bottom + ESTIMATED_DOCK_HEIGHT,
+  );
+  const [noticeHeight, setNoticeHeight] = useState(0);
+  const [rescueSheetHeight, setRescueSheetHeight] = useState(0);
+
+  const handleNoticeLayout = useCallback((event: LayoutChangeEvent) => {
+    setNoticeHeight(Math.round(event.nativeEvent.layout.height));
+  }, []);
+
+  // The dock is memoised and its gesture runs on the UI thread, so it gets handlers
+  // that stay the same for the life of the controller.
+  const mic = useMemo(
+    () => ({
+      pressIn: () => void controller.onMicPressIn(),
+      pressOut: () => void controller.onMicPressOut(),
+      tap: () => void controller.onMicTap(),
+      cancel: () => void controller.cancelRecording(),
+    }),
+    [controller],
+  );
+
+  const openSettings = useCallback(() => setSettingsVisible(true), []);
+  const closeSettings = useCallback(() => setSettingsVisible(false), []);
+  const toggleDevPanel = useCallback(
+    () => setDevPanelVisible((visible) => !visible),
+    [],
+  );
+  const closeDevPanel = useCallback(() => setDevPanelVisible(false), []);
+
+  // While the rescue suggestions are open the newest messages rest above the sheet,
+  // so the line being answered stays in view.
+  const listBottomPadding =
+    dockHeight + (state.rescueCard ? rescueSheetHeight : 0);
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+
+      <MessageList
+        messages={state.messages}
+        liveUserTranscript={state.liveUserTranscript}
+        phase={state.phase}
+        canReplayLastReply={state.canReplayLastReply}
+        isReplayingLastReply={state.isReplayingLastReply}
+        ttsSpeed={state.ttsSpeed}
+        onReplayLastReply={controller.replayLastReply}
+        onSelectTtsSpeed={controller.setTtsSpeed}
+        topPadding={topBarHeight + noticeHeight}
+        bottomPadding={listBottomPadding}
+      />
+
+      <ConversationTopBar
+        title={SCREEN_TITLE}
+        topInset={insets.top}
+        chineseRescueEnabled={state.chineseRescueEnabled}
+        onToggleChineseRescue={controller.setChineseRescueEnabled}
+        onOpenSettings={openSettings}
+        onSecretGesture={toggleDevPanel}
+        onLayoutHeight={setTopBarHeight}
+      />
+
+      <View
+        onLayout={handleNoticeLayout}
+        style={[styles.notice, { top: topBarHeight }]}
+      >
+        <NoticeBanner
+          connectionNotice={state.connectionNotice}
+          bannerMessage={state.bannerMessage}
+          onRetryConnection={controller.retryConnection}
+        />
+      </View>
+
+      {/* Under the dock in the stack, so the dock's swipe hints are never covered. */}
+      <RescueSheet
+        card={state.rescueCard}
+        onAudition={controller.auditionRescueSuggestion}
+        onDismiss={controller.dismissRescueCard}
+        bottomOffset={dockHeight}
+        topOffset={topBarHeight}
+        onLayoutHeight={setRescueSheetHeight}
+      />
+
+      <VoiceDock
+        phase={state.phase}
+        gestureMode={state.gestureMode}
+        isRecordingLocked={state.isRecordingLocked}
+        disabled={state.connectionStatus !== "connected"}
+        label={state.micLabel}
+        subscribeMicLevel={controller.subscribeMicLevel}
+        onPressIn={mic.pressIn}
+        onPressOut={mic.pressOut}
+        onTap={mic.tap}
+        onCancel={mic.cancel}
+        onLock={controller.lockRecording}
+        onGestureModeChange={controller.setGestureMode}
+        bottomInset={insets.bottom}
+        onLayoutHeight={setDockHeight}
+      />
+
+      {devPanelVisible ? (
+        <DevTelemetryPanel
+          controller={controller}
+          gatewayUrl={gatewayUrl}
+          topOffset={topBarHeight}
+          onClose={closeDevPanel}
+        />
+      ) : null}
+
+      <SettingsSheet
+        visible={settingsVisible}
+        onClose={closeSettings}
+        controller={controller}
+        account={account}
+      />
+    </View>
+  );
+}
+
+/**
+ * Engineers only, and only after the secret gesture: it is not mounted otherwise, so
+ * the screen neither shows nor re-renders for timing numbers.
+ */
+function DevTelemetryPanel({
+  controller,
+  gatewayUrl,
+  topOffset,
+  onClose,
+}: {
+  controller: ConversationController;
+  gatewayUrl: string;
+  topOffset: number;
+  onClose: () => void;
+}) {
+  const telemetry = useSyncExternalStore(
+    controller.subscribe,
+    controller.getDevTelemetry,
+    controller.getDevTelemetry,
+  );
+  return (
+    <DevTelemetryHud
+      visible
+      telemetry={telemetry}
+      gatewayUrl={gatewayUrl}
+      topOffset={topOffset}
+      onClose={onClose}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: colors.canvas,
+  },
+  // Floats just under the top bar; only the notice card itself takes touches.
+  notice: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    pointerEvents: "box-none",
+  },
+});

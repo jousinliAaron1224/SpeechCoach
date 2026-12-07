@@ -8,6 +8,7 @@ import type {
   RecordingGestureMode,
   RescueSuggestion,
   ServerTurnMetrics,
+  VoiceErrorCode,
 } from "@speechcoach/protocol";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
@@ -21,10 +22,6 @@ export interface ChatBubbleMessage {
   isStreaming: boolean;
   /** The user switched to Chinese here and got expression suggestions instead of an AI reply. */
   isRescueTurn?: boolean;
-  /** @deprecated Developer telemetry; moving to `getDevTelemetry()`. Do not render. */
-  ttfaMs?: number;
-  /** @deprecated Developer telemetry; moving to `getDevTelemetry()`. Do not render. */
-  gatewayMetrics?: ServerTurnMetrics;
 }
 
 /** Gentle, jargon-free notice shown when the practice partner cannot be reached. */
@@ -63,8 +60,6 @@ export interface DevTelemetryState {
 
 export interface ConversationViewState {
   connectionStatus: ConnectionStatus;
-  /** @deprecated Carries developer wording; use `connectionNotice`. */
-  connectionLabel: string;
   /** Null while connected or first connecting; otherwise a friendly notice. */
   connectionNotice: ConnectionNotice | null;
   phase: ConversationPhase;
@@ -72,11 +67,8 @@ export interface ConversationViewState {
   /** A hold-to-talk recording was locked hands-free; a tap on the mic now ends and sends it. */
   isRecordingLocked: boolean;
   micLabel: string;
-  micHint: string;
   liveUserTranscript: string;
   messages: readonly ChatBubbleMessage[];
-  /** @deprecated Developer telemetry; use `getDevTelemetry()`. */
-  lastTtfaMs: number | null;
   bannerMessage: string | null;
   chineseRescueEnabled: boolean;
   chineseRescueLabel: string;
@@ -201,14 +193,40 @@ export interface ConversationController {
   dispose(): Promise<void>;
 }
 
+/** Waits before the automatic reconnection attempts; once they are used up the user is asked. */
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+const DEV_TELEMETRY_TURN_LIMIT = 20;
+
+/**
+ * Errors with which the gateway ends the session on purpose. Reconnecting automatically
+ * after these would be wrong: with SESSION_REPLACED two devices would keep kicking each
+ * other out forever, and the other two would just be refused again.
+ */
+const SESSION_ENDING_ERROR_CODES: ReadonlySet<VoiceErrorCode> = new Set<VoiceErrorCode>([
+  "AUTH_REQUIRED",
+  "RATE_LIMITED",
+  "SESSION_REPLACED",
+]);
+
+const RECONNECTING_NOTICE: ConnectionNotice = {
+  message: "網路暫時不太穩定，正在重新連線…",
+  canRetry: false,
+};
+
+const UNREACHABLE_NOTICE: ConnectionNotice = {
+  message: "目前連不上練習夥伴，請確認網路後再試一次。",
+  canRetry: true,
+};
+
 interface InternalCoreState {
   connectionStatus: ConnectionStatus;
-  providerMode: "live" | "mock" | null;
+  connectionNotice: ConnectionNotice | null;
   phase: ConversationPhase;
   gestureMode: RecordingGestureMode;
+  isRecordingLocked: boolean;
   liveUserTranscript: string;
   messages: readonly ChatBubbleMessage[];
-  lastTtfaMs: number | null;
   bannerMessage: string | null;
   chineseRescueEnabled: boolean;
   rescue: {
@@ -219,6 +237,7 @@ interface InternalCoreState {
   ttsSpeed: TtsSpeed;
   voiceId: string | null;
   canReplayLastReply: boolean;
+  isReplayingLastReply: boolean;
 }
 
 interface CachedReplyAudio {
@@ -237,6 +256,8 @@ export function createConversationController(
     onTurnTtfaMeasured,
     getAccessToken,
     onPreferencesChanged,
+    onHaptic,
+    scheduleTimer = scheduleWithSetTimeout,
   } = options;
 
   let socket: GatewaySocketHandle | null = null;
@@ -245,7 +266,10 @@ export function createConversationController(
   let speechStoppedAtMs: number | null = null;
   let serverCompletedTurnId: string | null = null;
   let playbackActiveTurnId: string | null = null;
-  let pendingRecorderStart: Promise<void> | null = null;
+  /** The reply whose first audio has already started, so its start is only marked once. */
+  let replyStartedTurnId: string | null = null;
+  /** Turns the user threw away on this connection; the gateway may still mention them. */
+  const cancelledTurnIds = new Set<string>();
   let auditionCounter = 0;
   let activeAudition: {
     requestId: string;
@@ -258,34 +282,134 @@ export function createConversationController(
   let activeConnectionId: object | null = null;
   let replayCounter = 0;
   let activeReplayId: string | null = null;
-  const measuredTurns = new Set<string>();
-  const turnTtfaByTurnId = new Map<string, number>();
+  /** Automatic reconnection attempts used since the last ready session or manual connect. */
+  let reconnectAttempts = 0;
+  let cancelReconnectTimer: (() => void) | null = null;
+  let recorderOpsInFlight = 0;
+  let recorderTail: Promise<void> = Promise.resolve();
 
   let core: InternalCoreState = {
     connectionStatus: "disconnected",
-    providerMode: null,
+    connectionNotice: null,
     phase: "idle",
     gestureMode: "hold",
+    isRecordingLocked: false,
     liveUserTranscript: "",
     messages: [],
-    lastTtfaMs: null,
     bannerMessage: null,
     chineseRescueEnabled: options.initialChineseRescueEnabled ?? true,
     rescue: null,
     ttsSpeed: DEFAULT_TTS_SPEED,
     voiceId: null,
     canReplayLastReply: false,
+    isReplayingLastReply: false,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
+  let devTelemetry: DevTelemetryState = {
+    providerMode: null,
+    connectionStatus: core.connectionStatus,
+    lastTtfaMs: null,
+    turns: [],
+  };
   const listeners = new Set<() => void>();
+  const micLevelListeners = new Set<(level: number) => void>();
 
-  const updateCore = (patch: Partial<InternalCoreState>) => {
-    core = { ...core, ...patch };
-    viewSnapshot = deriveViewState(core);
+  /**
+   * The only place state changes. Both snapshots keep their object identity unless
+   * something in them really changed, because the screen and the developer panel read
+   * them through `useSyncExternalStore`.
+   */
+  const commit = (
+    corePatch: Partial<InternalCoreState>,
+    devPatch: Partial<DevTelemetryState> = {},
+  ) => {
+    let changed = false;
+    if (differs(core, corePatch)) {
+      core = { ...core, ...corePatch };
+      viewSnapshot = deriveViewState(core);
+      changed = true;
+    }
+    const nextDevPatch = { ...devPatch, connectionStatus: core.connectionStatus };
+    if (differs(devTelemetry, nextDevPatch)) {
+      devTelemetry = { ...devTelemetry, ...nextDevPatch };
+      changed = true;
+    }
+    if (!changed) return;
     for (const listener of listeners) {
       listener();
     }
+  };
+
+  const updateCore = (patch: Partial<InternalCoreState>) => commit(patch);
+
+  /**
+   * The phase as it is right now. Asynchronous flows read it through this after an
+   * `await`, because the compiler would otherwise assume it still has the value checked
+   * before waiting.
+   */
+  const currentPhase = (): ConversationPhase => core.phase;
+
+  /** Developer numbers of one turn, added or updated; the list keeps only the latest turns. */
+  const withTurnTelemetry = (
+    turnId: string,
+    patch: Partial<Omit<DevTurnTelemetry, "turnId">>,
+  ): readonly DevTurnTelemetry[] => {
+    const turns = devTelemetry.turns;
+    const existing = turns.find((turn) => turn.turnId === turnId);
+    if (existing) {
+      return turns.map((turn) => (turn === existing ? { ...turn, ...patch } : turn));
+    }
+    return [...turns, { turnId, ttfaMs: null, gatewayMetrics: null, ...patch }].slice(
+      -DEV_TELEMETRY_TURN_LIMIT,
+    );
+  };
+
+  const emitMicLevel = (level: number) => {
+    for (const listener of micLevelListeners) {
+      listener(level);
+    }
+  };
+
+  /**
+   * Runs microphone starts and stops strictly one after another, in the order they were
+   * asked for. A stop may be requested while the start is still waiting (for example on
+   * the permission prompt), and after a cancel the user may speak again before the stop
+   * has finished; without the queue the mic could stay open or the new recording be cut.
+   */
+  const runRecorderOp = (op: () => Promise<void>): Promise<void> => {
+    const guarded = async () => {
+      try {
+        await op();
+      } finally {
+        recorderOpsInFlight -= 1;
+      }
+    };
+    recorderOpsInFlight += 1;
+    // Nothing pending: start right away rather than a tick later
+    const run = recorderOpsInFlight === 1 ? guarded() : recorderTail.then(guarded);
+    recorderTail = run.catch(() => {});
+    return run;
+  };
+
+  /** Never rejects: a recorder that fails to stop must not strand the conversation. */
+  const stopRecorder = (): Promise<void> =>
+    runRecorderOp(() => recorder.stop()).catch(() => {});
+
+  /**
+   * Every way out of the "recording" phase passes through here, so the hands-free lock
+   * is always released and the level meter always comes back to rest.
+   */
+  const leaveRecording = (patch: Partial<InternalCoreState>) => {
+    updateCore({ ...patch, isRecordingLocked: false });
+    emitMicLevel(0);
+  };
+
+  /** Ends a recording nobody will receive (lost connection, gateway error): the mic must not stay open. */
+  const abandonRecordingInProgress = () => {
+    if (core.phase !== "recording") return;
+    leaveRecording({ phase: "idle", liveUserTranscript: "" });
+    void stopRecorder();
   };
 
   const upsertMessage = (updated: ChatBubbleMessage) => {
@@ -346,9 +470,10 @@ export function createConversationController(
     if (activeReplayId === null) return;
     activeReplayId = null;
     player.stopAll();
-    if (core.phase === "playing") {
-      updateCore({ phase: "idle" });
-    }
+    updateCore({
+      phase: core.phase === "playing" ? "idle" : core.phase,
+      isReplayingLastReply: false,
+    });
   };
 
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
@@ -365,6 +490,7 @@ export function createConversationController(
 
     updateCore({
       phase: "recording",
+      isRecordingLocked: false,
       liveUserTranscript: "",
       bannerMessage: null,
     });
@@ -376,37 +502,50 @@ export function createConversationController(
       sampleRateHz: recorder.sampleRateHz,
     });
 
-    const startTask = recorder.start((pcmBase64) => {
-      if (
-        (core.phase !== "recording" && core.phase !== "processing") ||
-        activeTurnId !== turnId
-      ) {
-        return;
-      }
-      socket?.send({
-        type: "turn.audio",
-        turnId,
-        pcmBase64,
-      });
-    });
-    pendingRecorderStart = startTask;
-
     try {
-      await startTask;
+      await runRecorderOp(() =>
+        recorder.start(
+          (pcmBase64) => {
+            if (
+              (core.phase !== "recording" && core.phase !== "processing") ||
+              activeTurnId !== turnId
+            ) {
+              return;
+            }
+            socket?.send({
+              type: "turn.audio",
+              turnId,
+              pcmBase64,
+            });
+          },
+          (level) => {
+            if (core.phase !== "recording" || activeTurnId !== turnId) return;
+            // `level > 0` is also false for NaN, which then reads as silence
+            emitMicLevel(level > 0 ? Math.min(1, level) : 0);
+          },
+        ),
+      );
     } catch (err) {
+      // Already cancelled or abandoned: that path told the gateway and queued the mic stop
+      if (activeTurnId !== turnId) return;
+      activeTurnId = null;
+      cancelledTurnIds.add(turnId);
       socket?.send({ type: "turn.cancel", turnId });
-      if (activeTurnId === turnId) {
-        activeTurnId = null;
-      }
+      const wasRecording = currentPhase() === "recording";
       updateCore({
         phase: "idle",
+        isRecordingLocked: false,
+        liveUserTranscript: "",
         bannerMessage:
           err instanceof Error ? err.message : "無法啟用麥克風，請檢查權限設定。",
       });
-    } finally {
-      if (pendingRecorderStart === startTask) {
-        pendingRecorderStart = null;
-      }
+      if (wasRecording) emitMicLevel(0);
+      return;
+    }
+
+    // A quick release or a cancel may have ended the recording before the mic was ready
+    if (activeTurnId === turnId && currentPhase() === "recording") {
+      onHaptic?.("recordingStarted");
     }
   };
 
@@ -415,14 +554,12 @@ export function createConversationController(
       return;
     }
     const turnId = activeTurnId;
-    updateCore({
-      phase: "processing",
-    });
+    leaveRecording({ phase: "processing" });
+    onHaptic?.("turnSent");
 
-    if (pendingRecorderStart) {
-      await pendingRecorderStart.catch(() => {});
-    }
-    await recorder.stop();
+    await stopRecorder();
+    // The mic failed to start, the gateway reported an error, or the connection was lost meanwhile
+    if (activeTurnId !== turnId) return;
     speechStoppedAtMs = now();
 
     socket?.send({
@@ -431,13 +568,100 @@ export function createConversationController(
     });
   };
 
+  const cancelRecording = async () => {
+    if (core.phase !== "recording" || !activeTurnId) {
+      return;
+    }
+    const turnId = activeTurnId;
+    activeTurnId = null;
+    cancelledTurnIds.add(turnId);
+    socket?.send({ type: "turn.cancel", turnId });
+    leaveRecording({ phase: "idle", liveUserTranscript: "" });
+    onHaptic?.("recordingCancelled");
+    // Queued behind a start that is still in progress, so the mic is always closed again
+    await stopRecorder();
+  };
+
+  /**
+   * A turn cannot outlive its connection: whatever was being recorded or awaited is
+   * dropped. Reply audio that is already queued in the player is left to finish.
+   */
+  const dropTurnInProgress = () => {
+    activeTurnId = null;
+    incomingReplyAudio = null;
+    playbackActiveTurnId = null;
+    abandonRecordingInProgress();
+    stopAudition();
+    updateCore({
+      // A replay plays from audio already on the device and needs no connection
+      phase: activeReplayId !== null ? "playing" : "idle",
+      liveUserTranscript: "",
+      // A new gateway session cannot audition the old suggestions
+      rescue: null,
+    });
+  };
+
+  const cancelPendingReconnect = () => {
+    cancelReconnectTimer?.();
+    cancelReconnectTimer = null;
+  };
+
+  const settleAfterConnectionLoss = (
+    notice: ConnectionNotice,
+    interruptReplay: boolean,
+  ) => {
+    if (interruptReplay) stopReplay();
+    dropTurnInProgress();
+    updateCore({ connectionStatus: "disconnected", connectionNotice: notice });
+  };
+
+  const handleUnexpectedClose = () => {
+    activeConnectionId = null;
+    socket = null;
+    // Losing a live session interrupts whatever was playing, as it always has. A
+    // reconnection attempt that merely fails must not cut a replay started while offline.
+    const hadLiveSession = core.connectionStatus === "connected";
+    const delayMs = RECONNECT_DELAYS_MS[reconnectAttempts];
+    if (delayMs === undefined) {
+      settleAfterConnectionLoss(UNREACHABLE_NOTICE, hadLiveSession);
+      return;
+    }
+    reconnectAttempts += 1;
+    settleAfterConnectionLoss(RECONNECTING_NOTICE, hadLiveSession);
+    cancelPendingReconnect();
+    cancelReconnectTimer = scheduleTimer(() => {
+      cancelReconnectTimer = null;
+      openConnection();
+    }, delayMs);
+  };
+
+  /** The gateway refused or replaced the session: stop here and let the user decide to retry. */
+  const endSessionAfterRefusal = (message: string) => {
+    // Detach first so the hang-up that follows is not mistaken for a dropped connection
+    activeConnectionId = null;
+    cancelPendingReconnect();
+    socket?.close();
+    socket = null;
+    settleAfterConnectionLoss({ message, canRetry: true }, true);
+  };
+
   const handleGatewayEvent = (event: GatewayToClientEvent) => {
+    if (
+      "turnId" in event &&
+      typeof event.turnId === "string" &&
+      cancelledTurnIds.has(event.turnId)
+    ) {
+      // The user threw this recording away; nothing about it belongs on screen
+      return;
+    }
     switch (event.type) {
       case "session.ready": {
-        updateCore({
-          connectionStatus: "connected",
-          providerMode: event.providerMode,
-        });
+        reconnectAttempts = 0;
+        cancelPendingReconnect();
+        commit(
+          { connectionStatus: "connected", connectionNotice: null },
+          { providerMode: event.providerMode },
+        );
         break;
       }
       case "transcript.interim": {
@@ -468,7 +692,6 @@ export function createConversationController(
           role: "assistant",
           text: event.snapshot,
           isStreaming: true,
-          ttfaMs: turnTtfaByTurnId.get(event.turnId),
         });
         break;
       }
@@ -486,24 +709,28 @@ export function createConversationController(
           pcmBase64: event.pcmBase64,
           sampleRateHz: event.sampleRateHz,
           onFirstAudioStarted() {
-            if (!measuredTurns.has(event.turnId) && speechStoppedAtMs !== null) {
-              measuredTurns.add(event.turnId);
-              const ttfaMs = Math.max(0, Math.round(now() - speechStoppedAtMs));
-              turnTtfaByTurnId.set(event.turnId, ttfaMs);
-              updateCore({
-                phase: "playing",
-                lastTtfaMs: ttfaMs,
-              });
-              const existingAssistant = core.messages.find(
-                (m) => m.id === `${event.turnId}:assistant`,
-              );
-              if (existingAssistant) {
-                upsertMessage({ ...existingAssistant, ttfaMs });
-              }
-              onTurnTtfaMeasured?.({ turnId: event.turnId, ttfaMs });
-            } else {
+            // Audio queued before its turn was dropped (error, lost connection) may
+            // still start playing; it must not pull the stage back to "playing".
+            if (playbackActiveTurnId !== event.turnId) return;
+            if (replyStartedTurnId === event.turnId) {
               updateCore({ phase: "playing" });
+              return;
             }
+            replyStartedTurnId = event.turnId;
+            onHaptic?.("replyAudioStarted");
+            if (speechStoppedAtMs === null) {
+              updateCore({ phase: "playing" });
+              return;
+            }
+            const ttfaMs = Math.max(0, Math.round(now() - speechStoppedAtMs));
+            commit(
+              { phase: "playing" },
+              {
+                lastTtfaMs: ttfaMs,
+                turns: withTurnTelemetry(event.turnId, { ttfaMs }),
+              },
+            );
+            onTurnTtfaMeasured?.({ turnId: event.turnId, ttfaMs });
           },
           onDrained(drainedTurnId) {
             if (playbackActiveTurnId === drainedTurnId) {
@@ -527,14 +754,16 @@ export function createConversationController(
             updateCore({ canReplayLastReply: true });
           }
         }
+        commit(
+          {},
+          { turns: withTurnTelemetry(event.turnId, { gatewayMetrics: event.metrics }) },
+        );
         upsertMessage({
           id: `${event.turnId}:assistant`,
           turnId: event.turnId,
           role: "assistant",
           text: event.assistantText,
           isStreaming: false,
-          ttfaMs: turnTtfaByTurnId.get(event.turnId),
-          gatewayMetrics: event.metrics,
         });
         if (playbackActiveTurnId !== event.turnId) {
           activeTurnId = null;
@@ -565,6 +794,9 @@ export function createConversationController(
               }
             : null,
         });
+        if (core.rescue) {
+          onHaptic?.("rescueCardShown");
+        }
         break;
       }
       case "rescue.audio.chunk": {
@@ -605,60 +837,77 @@ export function createConversationController(
         activeTurnId = null;
         playbackActiveTurnId = null;
         serverCompletedTurnId = null;
+        abandonRecordingInProgress();
+        const sessionEnded = SESSION_ENDING_ERROR_CODES.has(event.code);
         updateCore({
           phase: "idle",
           liveUserTranscript: "",
-          bannerMessage: event.message,
+          isReplayingLastReply: false,
+          // A refusal is explained once, by the connection notice below
+          ...(sessionEnded ? {} : { bannerMessage: event.message }),
         });
+        if (sessionEnded) {
+          endSessionAfterRefusal(event.message);
+        }
         break;
       }
+      default:
+        // Events this stage does not handle (bubble assist, saved expressions, or
+        // anything a newer gateway adds) are not an error.
+        break;
     }
   };
 
-  return {
-    connect() {
-      socket?.close();
-      // Each connection gets its own identity so a late event from a replaced socket
-      // (for example its close) cannot disturb the new one.
-      const connectionId = {};
-      activeConnectionId = connectionId;
-      const isCurrent = () => activeConnectionId === connectionId;
-      updateCore({ connectionStatus: "connecting", bannerMessage: null });
-      socket = transport.connect({
-        onOpen() {
-          const openedSocket = socket;
-          if (!openedSocket || !isCurrent()) return;
-          if (!getAccessToken) {
-            sendSessionStart(openedSocket, null);
-            return;
-          }
-          void getAccessToken()
-            .catch(() => null)
-            .then((accessToken) => {
-              // A newer connect() may have replaced this socket while we waited
-              if (isCurrent() && socket === openedSocket) {
-                sendSessionStart(openedSocket, accessToken);
-              }
-            });
-        },
-        onEvent(event) {
-          if (isCurrent()) handleGatewayEvent(event);
-        },
-        onClose() {
-          if (!isCurrent()) return;
-          activeTurnId = null;
-          incomingReplyAudio = null;
-          stopReplay();
-          stopAudition();
-          updateCore({
-            connectionStatus: "disconnected",
-            phase: "idle",
-            // A new gateway session cannot audition the old suggestions
-            rescue: null,
+  function openConnection() {
+    if (socket) {
+      socket.close();
+      dropTurnInProgress();
+    }
+    // Each connection gets its own identity so a late event from a replaced socket
+    // (for example its close) cannot disturb the new one.
+    const connectionId = {};
+    activeConnectionId = connectionId;
+    const isCurrent = () => activeConnectionId === connectionId;
+    cancelledTurnIds.clear();
+    updateCore({ connectionStatus: "connecting" });
+    socket = transport.connect({
+      onOpen() {
+        const openedSocket = socket;
+        if (!openedSocket || !isCurrent()) return;
+        if (!getAccessToken) {
+          sendSessionStart(openedSocket, null);
+          return;
+        }
+        void getAccessToken()
+          .catch(() => null)
+          .then((accessToken) => {
+            // A newer connect() may have replaced this socket while we waited
+            if (isCurrent() && socket === openedSocket) {
+              sendSessionStart(openedSocket, accessToken);
+            }
           });
-        },
-      });
-    },
+      },
+      onEvent(event) {
+        if (isCurrent()) handleGatewayEvent(event);
+      },
+      onClose() {
+        if (isCurrent()) handleUnexpectedClose();
+      },
+    });
+  }
+
+  /** A connection the app or the user asked for: the automatic attempts start over. */
+  const connectFromScratch = (noticeWhileConnecting: ConnectionNotice | null) => {
+    cancelPendingReconnect();
+    reconnectAttempts = 0;
+    updateCore({ connectionNotice: noticeWhileConnecting, bannerMessage: null });
+    openConnection();
+  };
+
+  const connect = () => connectFromScratch(null);
+
+  return {
+    connect,
 
     getState() {
       return viewSnapshot;
@@ -682,17 +931,51 @@ export function createConversationController(
     },
 
     async onMicPressOut() {
-      if (core.gestureMode !== "hold") return;
+      // A locked recording continues hands-free after the finger lifts
+      if (core.gestureMode !== "hold" || core.isRecordingLocked) return;
       await commitRecordingTurn();
     },
 
     async onMicTap() {
+      if (core.isRecordingLocked) {
+        await commitRecordingTurn();
+        return;
+      }
       if (core.gestureMode !== "tap") return;
       if (core.phase === "idle") {
         await beginRecordingTurn("tap");
       } else if (core.phase === "recording") {
         await commitRecordingTurn();
       }
+    },
+
+    cancelRecording,
+
+    lockRecording() {
+      if (
+        core.phase !== "recording" ||
+        core.gestureMode !== "hold" ||
+        core.isRecordingLocked
+      ) {
+        return;
+      }
+      updateCore({ isRecordingLocked: true });
+      onHaptic?.("recordingLocked");
+    },
+
+    retryConnection() {
+      connectFromScratch(RECONNECTING_NOTICE);
+    },
+
+    subscribeMicLevel(listener) {
+      micLevelListeners.add(listener);
+      return () => {
+        micLevelListeners.delete(listener);
+      };
+    },
+
+    getDevTelemetry() {
+      return devTelemetry;
     },
 
     setChineseRescueEnabled(enabled) {
@@ -768,7 +1051,7 @@ export function createConversationController(
       replayCounter += 1;
       const replayId = `replay-${replayCounter}`;
       activeReplayId = replayId;
-      updateCore({ phase: "playing" });
+      updateCore({ phase: "playing", isReplayingLastReply: true });
       for (const chunk of cached.chunks) {
         player.enqueueChunk({
           turnId: replayId,
@@ -778,7 +1061,7 @@ export function createConversationController(
           onDrained(drainedId) {
             if (drainedId !== replayId || activeReplayId !== replayId) return;
             activeReplayId = null;
-            updateCore({ phase: "idle" });
+            updateCore({ phase: "idle", isReplayingLastReply: false });
           },
         });
       }
@@ -820,44 +1103,35 @@ export function createConversationController(
     startFreshConversation() {
       stopReplay();
       stopAudition();
+      // Nothing of the previous account may keep being recorded or played
+      abandonRecordingInProgress();
       player.stopAll();
       incomingReplyAudio = null;
       lastReplyAudio = null;
       activeTurnId = null;
-      updateCore({
-        messages: [],
-        rescue: null,
-        liveUserTranscript: "",
-        lastTtfaMs: null,
-        canReplayLastReply: false,
-        phase: "idle",
-      });
-      this.connect();
-    },
-
-    // Design-system contract stubs: behaviour is implemented test-first.
-    async cancelRecording() {},
-    lockRecording() {},
-    retryConnection() {
-      this.connect();
-    },
-    subscribeMicLevel() {
-      return () => {};
-    },
-    getDevTelemetry() {
-      return {
-        providerMode: core.providerMode,
-        connectionStatus: core.connectionStatus,
-        lastTtfaMs: core.lastTtfaMs,
-        turns: [],
-      };
+      playbackActiveTurnId = null;
+      commit(
+        {
+          messages: [],
+          rescue: null,
+          liveUserTranscript: "",
+          canReplayLastReply: false,
+          phase: "idle",
+        },
+        { lastTtfaMs: null, turns: [] },
+      );
+      connect();
     },
 
     async dispose() {
-      if (pendingRecorderStart) {
-        await pendingRecorderStart.catch(() => {});
+      // Detach first: the close that follows is ours and must not trigger a reconnection
+      cancelPendingReconnect();
+      activeConnectionId = null;
+      activeTurnId = null;
+      if (core.phase === "recording") {
+        leaveRecording({ phase: "idle", liveUserTranscript: "" });
       }
-      await recorder.stop();
+      await stopRecorder();
       player.stopAll();
       socket?.close();
       socket = null;
@@ -865,31 +1139,29 @@ export function createConversationController(
   };
 }
 
-function deriveViewState(core: InternalCoreState): ConversationViewState {
-  const micCopy = resolveMicCopy(
-    core.phase,
-    core.gestureMode,
-    core.rescue !== null,
-  );
-  const connectionLabel =
-    core.connectionStatus === "connected"
-      ? `已連線${core.providerMode === "mock" ? "（本機模擬）" : ""}`
-      : core.connectionStatus === "connecting"
-        ? "連線中…"
-        : "離線・點此重連";
+function scheduleWithSetTimeout(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+}
 
+/** True when the patch would change at least one field of the current object. */
+function differs<T extends object>(current: T, patch: Partial<T>): boolean {
+  for (const key of Object.keys(patch) as Array<keyof T>) {
+    if (current[key] !== patch[key]) return true;
+  }
+  return false;
+}
+
+function deriveViewState(core: InternalCoreState): ConversationViewState {
   return {
     connectionStatus: core.connectionStatus,
-    connectionLabel,
-    connectionNotice: null,
+    connectionNotice: core.connectionNotice,
     phase: core.phase,
     gestureMode: core.gestureMode,
-    isRecordingLocked: false,
-    micLabel: micCopy.label,
-    micHint: micCopy.hint,
+    isRecordingLocked: core.isRecordingLocked,
+    micLabel: resolveMicLabel(core),
     liveUserTranscript: core.liveUserTranscript,
     messages: core.messages,
-    lastTtfaMs: core.lastTtfaMs,
     bannerMessage: core.bannerMessage,
     chineseRescueEnabled: core.chineseRescueEnabled,
     chineseRescueLabel: "即時切中文求救",
@@ -903,44 +1175,30 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     ttsSpeed: core.ttsSpeed,
     voiceId: core.voiceId,
     canReplayLastReply: core.canReplayLastReply,
-    isReplayingLastReply: false,
+    isReplayingLastReply: core.isReplayingLastReply,
   };
 }
 
-function resolveMicCopy(
-  phase: ConversationPhase,
-  mode: RecordingGestureMode,
-  hasRescueCard: boolean,
-): { label: string; hint: string } {
-  switch (phase) {
+/**
+ * The single line under the microphone button: one short status per state, never technical.
+ * By product rule the interface carries no helper notes: there is no second line, and
+ * nothing at all while the microphone is simply ready.
+ */
+function resolveMicLabel(core: InternalCoreState): string {
+  const isHold = core.gestureMode === "hold";
+  switch (core.phase) {
     case "recording":
-      return {
-        label: mode === "hold" ? "放開結束發言" : "點擊結束發言",
-        hint: "慢慢思考沒關係，停頓不會自動切斷",
-      };
+      return isHold && !core.isRecordingLocked ? "放開送出" : "點一下送出";
     case "processing":
-      return {
-        label: "正在理解並生成回應…",
-        hint: "句級切分極低延遲串流處理中",
-      };
+      return "思考中…";
     case "playing":
-      return {
-        label: "AI 夥伴回應播報中…",
-        hint: "播放完畢即可接續下一輪對話",
-      };
+      return core.isReplayingLastReply ? "重播中…" : "回應中…";
     case "idle":
-      if (hasRescueCard) {
-        return {
-          label: mode === "hold" ? "按住跟著唸這句接續對話" : "點擊開始跟著唸這句接續對話",
-          hint: "挑一句順口的唸出來，對話就會自然接下去",
-        };
+      if (core.connectionStatus !== "connected") {
+        // The microphone cannot start a turn yet; say so instead of inviting a press
+        return core.connectionNotice?.canRetry ? "暫時無法開始" : "連線中…";
       }
-      return {
-        label: mode === "hold" ? "按住開始說英文" : "點擊開始說英文",
-        hint:
-          mode === "hold"
-            ? "按住麥克風說話，講完再鬆手"
-            : "點一下開始錄音，講完再點一下送出",
-      };
+      // Ready to talk: the mode switch right below already says how, so no words here.
+      return "";
   }
 }

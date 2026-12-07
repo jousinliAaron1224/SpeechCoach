@@ -1,4 +1,5 @@
 import {
+  base64ToBytes,
   bytesToBase64,
   stripWavHeaderIfPresent,
 } from "@speechcoach/protocol";
@@ -17,9 +18,17 @@ import {
   requireOptionalNativeModule,
 } from "expo-modules-core";
 import type { StreamingAudioRecorder } from "../session/createConversationController";
+import { decibelsToMicLevel, pcm16MicLevel } from "./micLevel";
 
 const TARGET_SAMPLE_RATE_HZ = 16_000 as const;
 const FLUSH_CHUNK_BYTES = 16_000; // ~0.5s of 16kHz 16-bit mono PCM per WebSocket frame
+/** How often the native stream delivers audio, and so how often the level meter moves. */
+const NATIVE_STREAM_INTERVAL_MS = 100;
+/** The fallback recorder has no audio stream; its built-in meter is read this often instead. */
+const FALLBACK_METER_INTERVAL_MS = 100;
+
+/** Shown as is to the user, so every failure to start ends in one of these plain messages. */
+const MIC_UNAVAILABLE_MESSAGE = "無法啟用麥克風，請確認裝置的音訊設定後再試一次。";
 
 interface NativeAudioDataEvent {
   encoded?: string;
@@ -37,20 +46,37 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
   let activeNativeModule: NativeExpoAudioStreamModule | null = null;
   let activeExpoRecorder: AudioRecorder | null = null;
   let activeOnChunk: ((pcmBase64: string) => void) | null = null;
+  let fallbackMeterTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopFallbackMeter = () => {
+    if (fallbackMeterTimer !== null) {
+      clearInterval(fallbackMeterTimer);
+      fallbackMeterTimer = null;
+    }
+  };
 
   return {
     sampleRateHz: TARGET_SAMPLE_RATE_HZ,
 
-    async start(onChunk) {
-      const permission = await requestRecordingPermissionsAsync();
-      if (!permission.granted) {
+    async start(onChunk, onLevel) {
+      let permissionGranted: boolean;
+      try {
+        permissionGranted = (await requestRecordingPermissionsAsync()).granted;
+      } catch {
+        throw new Error(MIC_UNAVAILABLE_MESSAGE);
+      }
+      if (!permissionGranted) {
         throw new Error("需要麥克風權限才能開始口說練習。");
       }
 
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-      });
+      try {
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+        });
+      } catch {
+        throw new Error(MIC_UNAVAILABLE_MESSAGE);
+      }
 
       const nativeModule =
         requireOptionalNativeModule<NativeExpoAudioStreamModule>("AudioStudio") ??
@@ -62,9 +88,19 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
         subscription = emitter.addListener(
           "AudioData",
           (event: NativeAudioDataEvent) => {
-            if (typeof event.encoded === "string" && event.encoded.length > 0) {
-              onChunk(event.encoded);
+            if (typeof event.encoded !== "string" || event.encoded.length === 0) {
+              return;
             }
+            if (onLevel) {
+              // Measured on each native buffer as it arrives, so the halo follows the
+              // voice within a tenth of a second whatever happens to the audio afterwards.
+              try {
+                onLevel(pcm16MicLevel(base64ToBytes(event.encoded)));
+              } catch {
+                // The meter is decoration; it must never get in the way of the audio
+              }
+            }
+            onChunk(event.encoded);
           },
         );
 
@@ -73,7 +109,7 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
             sampleRate: TARGET_SAMPLE_RATE_HZ,
             channels: 1,
             encoding: "pcm_16bit",
-            interval: 100,
+            interval: NATIVE_STREAM_INTERVAL_MS,
             output: {
               primary: { enabled: false },
             },
@@ -83,7 +119,7 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
         } catch {
           subscription.remove();
           subscription = null;
-          throw new Error("無法啟用麥克風錄音串流，請確認裝置音訊設定後再試一次。");
+          throw new Error(MIC_UNAVAILABLE_MESSAGE);
         }
       }
 
@@ -93,6 +129,9 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
         sampleRate: TARGET_SAMPLE_RATE_HZ,
         numberOfChannels: 1,
         bitRate: TARGET_SAMPLE_RATE_HZ * 16,
+        // The audio itself is only read once recording stops, so the live level comes
+        // from the recorder's own meter (decibels below full scale on iOS and Android).
+        isMeteringEnabled: onLevel !== undefined,
         ios: {
           outputFormat: IOSOutputFormat.LINEARPCM,
           audioQuality: AudioQuality.HIGH,
@@ -114,9 +153,24 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
       } catch {
         throw new Error("無法啟用手機麥克風錄音，請再試一次。");
       }
+
+      if (onLevel) {
+        stopFallbackMeter();
+        fallbackMeterTimer = setInterval(() => {
+          try {
+            const decibels = recorder.getStatus().metering;
+            if (typeof decibels === "number") {
+              onLevel(decibelsToMicLevel(decibels));
+            }
+          } catch {
+            // No reading this time; the halo simply rests until the next one
+          }
+        }, FALLBACK_METER_INTERVAL_MS);
+      }
     },
 
     async stop() {
+      stopFallbackMeter();
       subscription?.remove();
       subscription = null;
 

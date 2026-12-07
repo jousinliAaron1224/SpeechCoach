@@ -1,11 +1,29 @@
+/**
+ * Settings sheet: AI speaking speed, voice, the Chinese rescue switch and the account.
+ * Styled with the design tokens: canvas and tonal surfaces instead of bordered boxes.
+ *
+ * Reads safe-area insets, so it must be rendered under a `SafeAreaProvider`.
+ */
+import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   TTS_SPEED_OPTIONS,
   VOICE_OPTIONS,
   type TtsSpeed,
 } from "@speechcoach/protocol";
-import React, { useState, useSyncExternalStore } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,12 +31,36 @@ import {
   Text,
   TextInput,
   View,
+  type ScrollViewInstance,
+  type TextInputProps,
 } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AccountController } from "../auth/createAccountController";
 import type { ConversationController } from "../session/createConversationController";
+import { formatSpeedLabel } from "../ui/conversation/conversationLogic";
+import { playHaptic } from "../ui/haptics";
+import {
+  colors,
+  hitSlopFor,
+  radii,
+  sizes,
+  spacing,
+  springs,
+  typography,
+} from "../ui/theme";
 
-export function formatSpeed(speed: TtsSpeed): string {
-  return `${speed.toFixed(1)}x`;
+type IoniconName = ComponentProps<typeof Ionicons>["name"];
+
+export interface SettingsSheetProps {
+  visible: boolean;
+  onClose: () => void;
+  controller: ConversationController;
+  account: AccountController;
 }
 
 export function SettingsSheet({
@@ -26,117 +68,279 @@ export function SettingsSheet({
   onClose,
   controller,
   account,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  controller: ConversationController;
-  account: AccountController;
-}) {
+}: SettingsSheetProps) {
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getState,
     controller.getState,
   );
+  const insets = useSafeAreaInsets();
 
+  // Every text field lives in the account section at the very end of the sheet, so
+  // scrolling to the end keeps the focused field and its button above the keyboard.
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const revealAccountForm = useCallback(() => {
+    scrollRef.current?.scrollToEnd({ animated: true });
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const subscription = Keyboard.addListener("keyboardDidShow", revealAccountForm);
+    return () => subscription.remove();
+  }, [visible, revealAccountForm]);
+
+  return (
+    <SheetFrame visible={visible} onClose={onClose} topInset={insets.top}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingLeft: spacing.xl + insets.left,
+            paddingRight: spacing.xl + insets.right,
+          },
+        ]}
+      >
+        <Text accessibilityRole="header" style={styles.title}>
+          設定
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="關閉設定"
+          hitSlop={hitSlopFor(sizes.smallControl)}
+          onPress={onClose}
+          style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+        >
+          <Ionicons name="close" size={CLOSE_ICON_SIZE} color={colors.inkPrimary} />
+        </Pressable>
+      </View>
+
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingLeft: spacing.xl + insets.left,
+            paddingRight: spacing.xl + insets.right,
+            paddingBottom: spacing.xxxl + insets.bottom,
+          },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
+        // iOS moves the content above the keyboard itself, also inside a page sheet.
+        automaticallyAdjustKeyboardInsets
+      >
+        <SectionHeading icon="speedometer-outline" title="AI 說話速度" />
+        <SpeedPicker
+          value={state.ttsSpeed}
+          onChange={(speed) => {
+            if (speed !== state.ttsSpeed) playHaptic("selectionChanged");
+            controller.setTtsSpeed(speed);
+          }}
+        />
+
+        <SectionHeading icon="volume-medium-outline" title="AI 聲音與口音" />
+        <View accessibilityRole="radiogroup" style={styles.optionList}>
+          {VOICE_OPTIONS.map((voice, index) => {
+            const active =
+              state.voiceId === voice.voiceId ||
+              (state.voiceId === null && index === 0);
+            return (
+              <Pressable
+                key={voice.voiceId}
+                accessibilityRole="radio"
+                accessibilityLabel={voice.label}
+                aria-checked={active}
+                onPress={() => {
+                  if (!active) playHaptic("selectionChanged");
+                  controller.setVoiceId(voice.voiceId);
+                }}
+                style={({ pressed }) => [
+                  styles.option,
+                  active && styles.optionActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.optionLabel, active && styles.optionLabelActive]}>
+                  {voice.label}
+                </Text>
+                {active ? (
+                  <Ionicons
+                    name="checkmark"
+                    size={CHECK_ICON_SIZE}
+                    color={colors.brandPrimary}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* The whole row is the switch, so the touch target is the full row height. */}
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel={state.chineseRescueLabel}
+          aria-checked={state.chineseRescueEnabled}
+          onPress={() => {
+            playHaptic("selectionChanged");
+            controller.setChineseRescueEnabled(!state.chineseRescueEnabled);
+          }}
+          style={({ pressed }) => [styles.card, styles.switchRow, pressed && styles.pressed]}
+        >
+          <View style={styles.switchCopy}>
+            <Text style={styles.rowTitle}>{state.chineseRescueLabel}</Text>
+          </View>
+          <View
+            style={styles.untouchable}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <Switch
+              value={state.chineseRescueEnabled}
+              onValueChange={(enabled) => controller.setChineseRescueEnabled(enabled)}
+              trackColor={{ false: colors.inkTertiary, true: colors.brandPrimary }}
+              ios_backgroundColor={colors.inkTertiary}
+              thumbColor={colors.onBrand}
+              {...WEB_SWITCH_PROPS}
+            />
+          </View>
+        </Pressable>
+
+        <SectionHeading icon="person-circle-outline" title="帳號" />
+        <AccountSection account={account} onFieldFocus={revealAccountForm} />
+      </ScrollView>
+    </SheetFrame>
+  );
+}
+
+/**
+ * Platform chrome around the sheet. iOS keeps its native page sheet. Android and web get
+ * a sheet with rounded top corners under a scrim, since their Modal is a bare full screen.
+ */
+function SheetFrame({
+  visible,
+  onClose,
+  topInset,
+  children,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  topInset: number;
+  children: ReactNode;
+}) {
+  if (Platform.OS === "ios") {
+    return (
+      <Modal
+        visible={visible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={onClose}
+      >
+        <View style={styles.sheet}>{children}</View>
+      </Modal>
+    );
+  }
   return (
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={onClose}
     >
-      <View style={styles.sheet}>
-        <View style={styles.sheetHeader}>
-          <Text style={styles.sheetTitle}>設定</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onClose}
-            style={styles.closeButton}
-          >
-            <Text style={styles.closeButtonText}>完成</Text>
-          </Pressable>
-        </View>
-
-        <ScrollView
-          contentContainerStyle={styles.sheetContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Text style={styles.sectionTitle}>AI 說話速度</Text>
-          <View style={styles.segmented}>
-            {TTS_SPEED_OPTIONS.map((speed) => {
-              const active = state.ttsSpeed === speed;
-              return (
-                <Pressable
-                  key={speed}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => controller.setTtsSpeed(speed)}
-                  style={[styles.segment, active && styles.segmentActive]}
-                >
-                  <Text
-                    style={[
-                      styles.segmentText,
-                      active && styles.segmentTextActive,
-                    ]}
-                  >
-                    {formatSpeed(speed)}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <Text style={styles.sectionTitle}>AI 聲音與口音</Text>
-          <View style={styles.card}>
-            {VOICE_OPTIONS.map((voice, index) => {
-              const active =
-                state.voiceId === voice.voiceId ||
-                (state.voiceId === null && index === 0);
-              return (
-                <Pressable
-                  key={voice.voiceId}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => controller.setVoiceId(voice.voiceId)}
-                  style={[styles.row, index > 0 && styles.rowDivider]}
-                >
-                  <Text style={styles.rowTitle}>{voice.label}</Text>
-                  <Text style={styles.rowCheck}>{active ? "✓" : ""}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <Text style={styles.sectionTitle}>對話輔助</Text>
-          <View style={styles.card}>
-            <View style={styles.row}>
-              <View style={styles.rowCopy}>
-                <Text style={styles.rowTitle}>{state.chineseRescueLabel}</Text>
-                <Text style={styles.rowCaption}>
-                  開啟後，想不到怎麼說時直接講中文就好
-                </Text>
-              </View>
-              <Switch
-                accessibilityLabel={state.chineseRescueLabel}
-                value={state.chineseRescueEnabled}
-                onValueChange={(enabled) =>
-                  controller.setChineseRescueEnabled(enabled)
-                }
-                trackColor={{ false: "#D8D4C9", true: "#1E4D42" }}
-                thumbColor="#FFFFFF"
-              />
-            </View>
-          </View>
-
-          <Text style={styles.sectionTitle}>帳號</Text>
-          <AccountSection account={account} />
-        </ScrollView>
-      </View>
+      <KeyboardAvoidingView
+        behavior="padding"
+        enabled={Platform.OS === "android"}
+        style={[styles.backdrop, { paddingTop: topInset + spacing.md }]}
+      >
+        {/* Tapping the scrim closes the sheet; screen readers use the close button. */}
+        <Pressable
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={onClose}
+          style={StyleSheet.absoluteFill}
+        />
+        <View style={[styles.sheet, styles.sheetFloating]}>{children}</View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
-function AccountSection({ account }: { account: AccountController }) {
+function SectionHeading({ icon, title }: { icon: IoniconName; title: string }) {
+  return (
+    <View style={styles.sectionHeading}>
+      <Ionicons name={icon} size={SECTION_ICON_SIZE} color={colors.brandPrimary} />
+      <Text accessibilityRole="header" style={styles.sectionTitle}>
+        {title}
+      </Text>
+    </View>
+  );
+}
+
+/** react-native-web tints the "on" thumb with its own colour unless told otherwise. */
+const WEB_SWITCH_PROPS: object =
+  Platform.OS === "web" ? { activeThumbColor: colors.onBrand } : {};
+
+function SpeedPicker({
+  value,
+  onChange,
+}: {
+  value: TtsSpeed;
+  onChange: (speed: TtsSpeed) => void;
+}) {
+  const [trackWidth, setTrackWidth] = useState(0);
+  const segmentWidth = Math.max(
+    0,
+    (trackWidth - SEGMENT_TRACK_PADDING * 2) / TTS_SPEED_OPTIONS.length,
+  );
+  const selectedIndex = Math.max(0, TTS_SPEED_OPTIONS.indexOf(value));
+
+  // The thumb moves, so it rides a spatial spring (skipped by the system under Reduce Motion).
+  const thumbIndex = useSharedValue(selectedIndex);
+  useEffect(() => {
+    thumbIndex.value = withSpring(selectedIndex, springs.snappy);
+  }, [selectedIndex, thumbIndex]);
+  const thumbStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: thumbIndex.value * segmentWidth }],
+  }));
+
+  return (
+    <View
+      accessibilityRole="radiogroup"
+      style={styles.segmented}
+      onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
+    >
+      <Animated.View
+        style={[styles.segmentThumb, { width: segmentWidth }, thumbStyle]}
+      />
+      {TTS_SPEED_OPTIONS.map((speed) => {
+        const active = value === speed;
+        return (
+          <Pressable
+            key={speed}
+            accessibilityRole="radio"
+            accessibilityLabel={`${speed.toFixed(1)} 倍速`}
+            aria-checked={active}
+            onPress={() => onChange(speed)}
+            style={({ pressed }) => [styles.segment, pressed && styles.pressed]}
+          >
+            <Text style={[styles.segmentValue, active && styles.segmentValueActive]}>
+              {formatSpeedLabel(speed)}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function AccountSection({
+  account,
+  onFieldFocus,
+}: {
+  account: AccountController;
+  /** A text field took focus; the sheet scrolls it clear of the keyboard. */
+  onFieldFocus: () => void;
+}) {
   const state = useSyncExternalStore(
     account.subscribe,
     account.getState,
@@ -149,9 +353,14 @@ function AccountSection({ account }: { account: AccountController }) {
 
   if (state.status === "unavailable") {
     return (
-      <View style={styles.card}>
-        <Text style={styles.accountBody}>
-          {state.notice ?? "目前離線使用，對話紀錄不會被保存。"}
+      <View style={[styles.card, styles.offlineCard]}>
+        <Ionicons
+          name="cloud-offline-outline"
+          size={SECTION_ICON_SIZE}
+          color={colors.inkSecondary}
+        />
+        <Text style={[styles.body, styles.offlineText]}>
+          {state.notice ?? "目前離線使用"}
         </Text>
       </View>
     );
@@ -160,24 +369,36 @@ function AccountSection({ account }: { account: AccountController }) {
   const isAnonymous = state.user?.isAnonymous !== false;
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.accountLabel}>{state.accountLabel}</Text>
+    <View style={[styles.card, styles.accountCard]}>
+      <View style={styles.identity}>
+        <Ionicons
+          name="person-circle"
+          size={IDENTITY_ICON_SIZE}
+          color={colors.brandPrimary}
+        />
+        <Text style={styles.identityLabel}>{state.accountLabel}</Text>
+      </View>
 
       {state.notice ? (
-        <Text style={styles.accountNotice}>{state.notice}</Text>
+        <View style={styles.notice}>
+          <Ionicons
+            name="information-circle-outline"
+            size={NOTICE_ICON_SIZE}
+            color={colors.brandPrimary}
+          />
+          <Text style={styles.noticeText}>{state.notice}</Text>
+        </View>
       ) : null}
 
       {state.upgradeStep === "awaitingVerification" ? (
         <>
-          <Text style={styles.accountBody}>
-            驗證信已寄到 {state.pendingEmail}。點擊信中的連結後按下方按鈕，或輸入信中的驗證碼。
-          </Text>
-          <TextInput
-            style={styles.input}
+          <Text style={styles.body}>驗證信已寄到 {state.pendingEmail}</Text>
+          <Field
+            accessibilityLabel="驗證碼"
             value={code}
             onChangeText={setCode}
-            placeholder="驗證碼（選填）"
-            placeholderTextColor="#56635F"
+            onFocus={onFieldFocus}
+            placeholder="驗證碼"
             keyboardType="number-pad"
             autoCapitalize="none"
           />
@@ -193,12 +414,12 @@ function AccountSection({ account }: { account: AccountController }) {
         </>
       ) : state.upgradeStep === "needsPassword" ? (
         <>
-          <TextInput
-            style={styles.input}
+          <Field
+            accessibilityLabel="設定密碼"
             value={password}
             onChangeText={setPassword}
-            placeholder="設定密碼（至少 8 個字元）"
-            placeholderTextColor="#56635F"
+            onFocus={onFieldFocus}
+            placeholder="設定密碼"
             secureTextEntry
             autoCapitalize="none"
           />
@@ -210,28 +431,23 @@ function AccountSection({ account }: { account: AccountController }) {
         </>
       ) : isAnonymous ? (
         <>
-          <Text style={styles.accountBody}>
-            {mode === "keep"
-              ? "用 Email 建立帳號，目前的練習紀錄會完整保留，換裝置也能繼續。"
-              : "登入既有帳號，繼續之前的練習。"}
-          </Text>
-          <TextInput
-            style={styles.input}
+          <Field
+            accessibilityLabel="Email"
             value={email}
             onChangeText={setEmail}
+            onFocus={onFieldFocus}
             placeholder="Email"
-            placeholderTextColor="#56635F"
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
           />
           {mode === "signIn" ? (
-            <TextInput
-              style={styles.input}
+            <Field
+              accessibilityLabel="密碼"
               value={password}
               onChangeText={setPassword}
+              onFocus={onFieldFocus}
               placeholder="密碼"
-              placeholderTextColor="#56635F"
               secureTextEntry
               autoCapitalize="none"
             />
@@ -252,15 +468,12 @@ function AccountSection({ account }: { account: AccountController }) {
         </>
       ) : (
         <>
-          <Text style={styles.accountBody}>
-            設定或更換密碼後，換裝置也能用這個 Email 登入。
-          </Text>
-          <TextInput
-            style={styles.input}
+          <Field
+            accessibilityLabel="新密碼"
             value={password}
             onChangeText={setPassword}
-            placeholder="新密碼（至少 8 個字元）"
-            placeholderTextColor="#56635F"
+            onFocus={onFieldFocus}
+            placeholder="新密碼"
             secureTextEntry
             autoCapitalize="none"
           />
@@ -280,6 +493,30 @@ function AccountSection({ account }: { account: AccountController }) {
   );
 }
 
+/**
+ * Text field on a tonal surface; the placeholder keeps AA contrast, and focus shows as
+ * a deeper tone instead of an outline.
+ */
+function Field({ onFocus, onBlur, ...props }: TextInputProps) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <TextInput
+      placeholderTextColor={colors.inkSecondary}
+      selectionColor={colors.brandPrimary}
+      {...props}
+      onFocus={(event) => {
+        setFocused(true);
+        onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        setFocused(false);
+        onBlur?.(event);
+      }}
+      style={[styles.field, focused && styles.fieldFocused]}
+    />
+  );
+}
+
 function PrimaryButton({
   label,
   onPress,
@@ -292,11 +529,17 @@ function PrimaryButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={label}
+      aria-disabled={disabled === true}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.primaryButton, disabled && styles.buttonDisabled]}
+      style={({ pressed }) => [
+        styles.primaryButton,
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+      ]}
     >
-      <Text style={styles.primaryButtonText}>{label}</Text>
+      <Text style={styles.primaryButtonLabel}>{label}</Text>
     </Pressable>
   );
 }
@@ -313,178 +556,243 @@ function SecondaryButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={label}
+      aria-disabled={disabled === true}
       disabled={disabled}
       onPress={onPress}
-      style={styles.secondaryButton}
+      style={({ pressed }) => [
+        styles.secondaryButton,
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+      ]}
     >
-      <Text style={styles.secondaryButtonText}>{label}</Text>
+      <Text style={styles.secondaryButtonLabel}>{label}</Text>
     </Pressable>
   );
 }
 
+/** Keeps the sheet readable on tablets and in wide web previews. */
+const SHEET_MAX_WIDTH = 560;
+const SEGMENT_TRACK_PADDING = spacing.xs;
+/** Comfortable height for rows, fields and main buttons; never under the touch minimum. */
+const CONTROL_HEIGHT = Math.max(48, sizes.minTouchTarget);
+const CLOSE_ICON_SIZE = 20;
+const CHECK_ICON_SIZE = 20;
+const SECTION_ICON_SIZE = 18;
+const IDENTITY_ICON_SIZE = 28;
+const NOTICE_ICON_SIZE = 16;
+
 const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: colors.scrim,
+    alignItems: "center",
+  },
   sheet: {
     flex: 1,
-    backgroundColor: "#F8F6F1",
+    backgroundColor: colors.canvas,
   },
-  sheetHeader: {
+  sheetFloating: {
+    width: "100%",
+    maxWidth: SHEET_MAX_WIDTH,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
+    overflow: "hidden",
+  },
+  header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 8,
+    minHeight: sizes.minTouchTarget,
+    paddingTop: spacing.xl,
+    paddingBottom: spacing.sm,
   },
-  sheetTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#1A2421",
+  title: {
+    ...typography.title,
+    color: colors.inkPrimary,
   },
   closeButton: {
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: "flex-end",
+    width: sizes.smallControl,
+    height: sizes.smallControl,
+    borderRadius: radii.pill,
+    backgroundColor: colors.containerHigh,
+    alignItems: "center",
     justifyContent: "center",
   },
-  closeButtonText: {
-    fontSize: 15,
-    lineHeight: 23,
-    fontWeight: "600",
-    color: "#1E4D42",
+  pressed: {
+    opacity: 0.72,
   },
-  sheetContent: {
-    paddingHorizontal: 20,
-    paddingBottom: 40,
+  disabled: {
+    opacity: 0.5,
+  },
+  untouchable: {
+    pointerEvents: "none",
+  },
+  content: {
+    paddingTop: spacing.xs,
+  },
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginTop: spacing.xxl,
+    marginBottom: spacing.md,
   },
   sectionTitle: {
-    fontSize: 13,
-    lineHeight: 20,
-    fontWeight: "600",
-    color: "#56635F",
-    marginTop: 20,
-    marginBottom: 8,
+    ...typography.label,
+    color: colors.inkPrimary,
   },
   segmented: {
     flexDirection: "row",
-    backgroundColor: "#F2EFE8",
-    borderRadius: 14,
-    padding: 4,
+    backgroundColor: colors.containerHigh,
+    borderRadius: radii.md,
+    padding: SEGMENT_TRACK_PADDING,
+  },
+  segmentThumb: {
+    position: "absolute",
+    top: SEGMENT_TRACK_PADDING,
+    bottom: SEGMENT_TRACK_PADDING,
+    left: SEGMENT_TRACK_PADDING,
+    borderRadius: radii.sm,
+    backgroundColor: colors.containerLowest,
   },
   segment: {
     flex: 1,
-    minHeight: 44,
-    borderRadius: 10,
+    minHeight: CONTROL_HEIGHT,
     alignItems: "center",
     justifyContent: "center",
+    paddingVertical: spacing.sm,
   },
-  segmentActive: {
-    backgroundColor: "#FFFFFF",
-  },
-  segmentText: {
-    fontSize: 15,
-    fontWeight: "500",
-    color: "#56635F",
+  segmentValue: {
+    ...typography.label,
     fontVariant: ["tabular-nums"],
+    color: colors.inkSecondary,
   },
-  segmentTextActive: {
-    color: "#1A2421",
-    fontWeight: "700",
+  segmentValueActive: {
+    color: colors.inkPrimary,
   },
   card: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 6,
+    backgroundColor: colors.containerLowest,
+    borderRadius: radii.md,
   },
-  row: {
-    minHeight: 52,
+  optionList: {
+    backgroundColor: colors.containerLowest,
+    borderRadius: radii.md,
+    padding: spacing.xs,
+    gap: spacing.xxs,
+  },
+  option: {
+    minHeight: CONTROL_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 8,
-    gap: 12,
+    gap: spacing.md,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
-  rowDivider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#E6E3DA",
+  optionActive: {
+    backgroundColor: colors.brandSoft,
   },
-  rowCopy: {
+  optionLabel: {
+    ...typography.chineseBody,
     flex: 1,
+    color: colors.inkPrimary,
+  },
+  optionLabelActive: {
+    color: colors.brandPrimary,
+    fontWeight: "600",
+  },
+  switchRow: {
+    // Stands on its own without a section heading, so it brings its own top spacing.
+    marginTop: spacing.xxl,
+    minHeight: CONTROL_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  switchCopy: {
+    flex: 1,
+    gap: spacing.xxs,
   },
   rowTitle: {
-    fontSize: 15,
-    lineHeight: 23,
-    color: "#1A2421",
+    ...typography.chineseBody,
+    color: colors.inkPrimary,
   },
-  rowCaption: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: "#56635F",
+  accountCard: {
+    padding: spacing.lg,
+    gap: spacing.md,
   },
-  rowCheck: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: "#1E4D42",
-    minWidth: 20,
-    textAlign: "right",
+  offlineCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: spacing.sm,
+    padding: spacing.lg,
   },
-  accountLabel: {
-    fontSize: 15,
-    lineHeight: 23,
-    fontWeight: "600",
-    color: "#1A2421",
-    marginTop: 8,
+  offlineText: {
+    flex: 1,
   },
-  accountNotice: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: "#1E4D42",
-    backgroundColor: "#E4F0EB",
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginTop: 8,
+  identity: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
   },
-  accountBody: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: "#56635F",
-    marginVertical: 8,
+  identityLabel: {
+    ...typography.label,
+    flex: 1,
+    color: colors.inkPrimary,
   },
-  input: {
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: "#F2EFE8",
-    paddingHorizontal: 14,
-    fontSize: 17,
-    color: "#1A2421",
-    marginBottom: 8,
+  notice: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: spacing.sm,
+    backgroundColor: colors.brandSoft,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  noticeText: {
+    ...typography.chineseSmall,
+    flex: 1,
+    color: colors.brandPrimary,
+  },
+  body: {
+    ...typography.chineseBody,
+    color: colors.inkSecondary,
+  },
+  field: {
+    minHeight: CONTROL_HEIGHT,
+    borderRadius: radii.md,
+    backgroundColor: colors.containerLow,
+    paddingHorizontal: spacing.lg,
+    fontSize: typography.englishBody.fontSize,
+    color: colors.inkPrimary,
+  },
+  fieldFocused: {
+    backgroundColor: colors.containerHigh,
   },
   primaryButton: {
-    minHeight: 48,
-    borderRadius: 14,
-    backgroundColor: "#1E4D42",
+    minHeight: CONTROL_HEIGHT,
+    borderRadius: radii.pill,
+    backgroundColor: colors.brandPrimary,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 4,
+    paddingHorizontal: spacing.xl,
   },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
-  primaryButtonText: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#FFFFFF",
+  primaryButtonLabel: {
+    ...typography.label,
+    color: colors.onBrand,
   },
   secondaryButton: {
-    minHeight: 44,
+    minHeight: sizes.minTouchTarget,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 4,
+    paddingHorizontal: spacing.xl,
   },
-  secondaryButtonText: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: "#1E4D42",
+  secondaryButtonLabel: {
+    ...typography.label,
+    color: colors.brandPrimary,
   },
 });
