@@ -1,3 +1,4 @@
+import Constants from "expo-constants";
 import { StatusBar } from "expo-status-bar";
 import React, {
   useEffect,
@@ -6,7 +7,6 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
-  NativeModules,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -28,12 +28,11 @@ import {
 
 export default function App() {
   const controller = useMemo(() => {
-    const scriptUrl = (
-      NativeModules as { SourceCode?: { scriptURL?: string } }
-    )?.SourceCode?.scriptURL;
+    const hostHint =
+      Constants.expoConfig?.hostUri ?? Constants.experienceUrl ?? null;
 
     return createConversationController({
-      transport: createWebSocketGatewayTransport(resolveGatewayWsUrl(scriptUrl)),
+      transport: createWebSocketGatewayTransport(resolveGatewayWsUrl(hostHint)),
       recorder: createNativeStreamingRecorder(),
       player: createStreamingAudioPlayer(),
       onTurnTtfaMeasured({ turnId, ttfaMs }) {
