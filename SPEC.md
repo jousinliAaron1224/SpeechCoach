@@ -73,8 +73,8 @@
 ## Implementation Decisions
 
 ### 1. 技術棧與整體架構
-- **行動端前端（Mobile Client）**：採用 **React Native (Expo) + TypeScript** 開發 iOS / Android 原生 App。
-- **後端與語音閘道（Backend & Voice Gateway）**：採用 **Node.js / Next.js（或 FastAPI）** 作為統一 API 與串流閘道，負責管理認證驗證、對話狀態、極低延遲語音管線與 AI 提示詞編排（Prompt Orchestration），不讓行動端直接暴露 AI Provider 金鑰。
+- **行動端前端（Mobile Client）**：採用 **React Native (Expo SDK 58+) + TypeScript** 開發 iOS / Android 原生 App，並採用 Expo 原生 UI 工程技術棧確保 60/120fps 消費級流暢度：`react-native-safe-area-context`（取代已棄用的 RN `SafeAreaView`）、`react-native-reanimated` 4 + `react-native-gesture-handler`（物理彈簧微動效與複合錄音手勢）、`expo-haptics`（系統觸覺回饋）、`expo-glass-effect` / `expo-blur` / `expo-linear-gradient`（跨平台自適應玻璃浮層與漸層羽化）、`expo-symbols` / `@expo/vector-icons`（原生向量圖示）、`@shopify/flash-list`（高效對話流）與 `react-native-svg`（即時音量反應聲波）。
+- **後端與語音閘道（Backend & Voice Gateway）**：採用 **Node.js + TypeScript** 作為統一 API 與串流閘道，負責管理認證驗證、對話狀態、極低延遲語音管線與 AI 提示詞編排（Prompt Orchestration），不讓行動端直接暴露 AI Provider 金鑰。
 - **認證與資料庫（Auth & Persistence）**：採用 **Supabase**（Supabase Auth 支援匿名試用、Email、Apple、Google 登入；PostgreSQL 儲存用戶偏好、情境、對話紀錄、對話回顧與收藏表達，並啟用 Row-Level Security 確保資料隔離）。
 
 ### 2. 極低延遲回合制語音管線（Low-Latency Turn-Based Voice Pipeline）
@@ -127,6 +127,31 @@
   - 在靜音模式的「建議回覆卡片」中，刻意置入以自然道地說法取代使用者原習慣的選項，讓使用者透過選擇與聆聽完成替換記憶。
   - **嚴格介面規範**：無論在熱身提示或建議卡片上，皆**不得出現**「你常犯的錯」、「修正上次用法」等提醒錯誤的字樣。
 
+### 8. 行動端 UI/UX 設計系統與語音互動規範（Mobile UI/UX Design System）
+*(完整一手平台規範與工程調研詳見 `UI_UX_DESIGN_RESEARCH.md`)*
+
+- **美學定位與色彩系統（Warm Editorial Calm）**：
+  - 採「溫潤紙感編輯風」降低職場成人的開口焦慮，避開考試紅黃綠與高飽和遊戲色。
+  - 亮色主基調：`canvas #F8F6F1`（溫潤亞麻暖白）、`containerLowest #FFFFFF`（AI 氣泡與主卡片）、`containerLow #F2EFE8`、`ink.primary #1A2421`、`ink.secondary #56635F`、`brand.primary #1E4D42`（深森林墨綠，使用者氣泡與待機主鍵）、`brand.soft #E4F0EB`（鼠尾草柔綠，即時求救與聆聽預覽）、`voice.listening #C95B3C`（溫潤陶土橘，錄音焦點態）、`voice.thinking #3B6E8C`（沉靜石板藍，思考態）、`accent.warmGold #C4842D`（連勝與收藏點綴）；並支援選配深色錄音室主題（`#111514`）。
+  - **分層原則與無障礙**：以 Material 3 色調表面階梯與柔和高程取代大量生硬 `1px` 框線；頂部導覽與底部控制列於 iOS 26 使用 `GlassView`（Liquid Glass），舊版 iOS／Android 降級為 `BlurView` 或高質感實色容器，主閱讀內容區塊一律保持實色高對比（嚴守 WCAG AA：一般字 ≥ 4.5:1、大字 ≥ 3:1）並遵循同心圓角（Concentric Radius）。
+- **繁體中文 × 英文雙語排版層級（CJK × Latin Optical Balance）**：
+  - 遵循 Apple HIG 與 W3C CLREQ：將**英文學習主文放大至 `17pt`（行高 `25pt`）**成為視覺主角，**繁體中文 UI 標籤與翻譯收斂至 `13–15pt`（行高 `20–23pt`、`letterSpacing: 0`）**平衡方塊漢字的視覺重量；計時器與連勝數字一律套用 `tabular-nums`，並支援系統 Dynamic Type。
+- **語音四態臨場編排與人體工學手勢（Voice Presence & Ergonomics）**：
+  - **四態編排**：
+    - `Idle`：深森林綠 `76×76pt` 圓形主鍵＋低振幅柔和呼吸光暈，置於螢幕下 1/3 拇指自然區（取代滿版矩形白底 Dock）。
+    - `Recording`：彈簧擴張至 `1.08×` 轉為溫潤陶土橘，外圍由**即時麥克風 RMS 音量**驅動雙層光環與細緻聲波條；氣泡區浮現柔綠串流草稿與「慢慢想，停頓不會切斷」定心提示。
+    - `Processing`：放開後 `< 100ms` 內收斂外環、轉為沉靜石板藍流波並僅顯示簡潔「思考中…」。
+    - `Playing`：核心內層微脈動（與使用者外環雙訊號分離），同步逐字淡入 AI 英文回覆，並提供一鍵中斷／重聽控制。
+  - **手勢與觸覺**：支援「按住說話」與「點擊開始／結束」雙模式，按住錄音時支援**左滑超過 `72pt` 取消本輪（Swipe-to-Cancel）**與**上滑超過 `56pt` 鎖定免持（Swipe-up-to-Lock）**；所有次要按鈕觸控熱區一律 ≥ `44×44pt`（Android `48dp`）。
+  - **動效與觸覺矩陣**：位移／展開使用 M3 Expressive **Spatial Springs**、色彩／透明度使用無回彈 **Effects Springs**，並全域響應系統 `Reduce Motion` 與 `Reduce Transparency`；關鍵狀態交接配對 `expo-haptics`（開錄 `Medium`、送出 `Light`、左滑取消 `Warning`、上滑鎖定 `Rigid`、AI 開口 `Selection`、求救彈出 `Soft`、收藏／熱身完成 `Success`）。
+- **三層漸進式揭露與核心畫面視覺規格**：
+  - **對話舞台**：預設僅呈現乾淨雙邊氣泡（Level 1）→ 輕點氣泡平滑展開重播／語速／繁中翻譯／雙軌更道地說法（正式職場 vs. 同事口語）／收藏（Level 2）→ 結束後進入編輯專欄風「對話回顧」（Level 3）。
+  - **即時切中文求救**：採**非阻斷式半高滑出 Sheet**（圓角 `28pt`，上方仍可見 AI 上一句脈絡），每張建議卡標註語境並附 `🔊` 試聽與底部「按住跟著唸這句接續對話」主鍵。
+  - **首頁與靜音模式**：首頁頂部為「每日 30 秒一句話熱身」Hero 卡片（含語音／靜音雙直達鍵），下接暖金「臨陣磨槍 3 分鐘急救包」次焦點卡與 2 欄職場情境庫＋浮動 Tab Bar；靜音模式在對話頁點擊 `[🎧]` 即將底部麥克風無縫變形為 2–3 張建議回覆卡與中轉英輸入列。
+- **消費級介面與開發者遙測嚴格隔離（Consumer UI vs. Dev HUD Hygiene）**：
+  - 面向使用者的正式介面**嚴禁**顯示 `TTFA xxx ms`、`STT/LLM/TTS ms`、`本機模擬`、`ws://...` 位址或工程術語（如「句級切分串流中」）；網路不穩時僅呈現溫和中文提示與重試鍵。
+  - 團隊驗證 `< 1 秒` 延遲所需的 TTFA、各階段耗時與 Provider 狀態，統一收斂至**隱藏式開發者遙測浮層（Dev Telemetry HUD，例如連點標題 5 下或 `__DEV__` 開關喚出）**，不干擾消費級產品質感。
+
 ---
 
 ## Testing Decisions
@@ -165,5 +190,6 @@
 ## Further Notes
 
 - **產品語氣與命名原則**：所有面向使用者的文案、提示與報告命名，應維持鼓勵、平等、專業的語氣。結束報告統一命名為「**對話回顧**」，避免使用「中式英文診斷」、「錯誤糾正報告」或暗示使用者程度不佳的用語；隱形個人化記憶功能亦不得在介面上標示「錯題」或「曾講錯」。
-- **延遲體感優先**：在 MVP 開發過程中，STT 完成到 TTS 第一段音訊開始播放的端到端延遲（Time-to-First-Audio）是決定回合制是否「像即時對話」的核心指標，需作為效能驗收的首要關注點。
+- **UI/UX 設計系統基準**：完整視覺診斷、Apple HIG (iOS 26) / Material Design 3 Expressive 規範對照、雙語排版與 Expo SDK 58 原生動效／觸覺工程建議詳見 `UI_UX_DESIGN_RESEARCH.md`；後續所有行動端畫面實作須優先遵循本規格書「8. 行動端 UI/UX 設計系統與語音互動規範」。
+- **延遲體感優先**：在 MVP 開發過程中，STT 完成到 TTS 第一段音訊開始播放的端到端延遲（Time-to-First-Audio）是決定回合制是否「像即時對話」的核心指標，需作為效能驗收的首要關注點（透過隱藏式 Dev Telemetry HUD 與結構化日誌量測，不外露於消費級介面）。
 - **API 成本基線與商業模式對齊**：完整競品分析、TTS 選型與單位經濟試算詳見 `COMPETITOR_AND_BUSINESS_MODEL.md`。採用「Deepgram Nova-3 Multilingual + 極速串流 LLM + Inworld Realtime TTS-2」組合，單場 10 分鐘對話（含 2 輪中文求救與 1 份對話回顧）變動成本約 **\$0.125 USD（NT\$4.0，Flash 線）至 \$0.169 USD（NT\$5.4，Flagship 線）**。MVP 階段先不啟用付費牆，但預留零綁卡按場體驗與成本遙測欄位，方便自測後無痛銜接單一費率訂閱。
