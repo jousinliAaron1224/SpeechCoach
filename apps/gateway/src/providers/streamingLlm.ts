@@ -12,7 +12,7 @@ export function createGeminiFlashLlmProvider(
 ): LlmProvider {
   const {
     apiKey,
-    model = "gemini-2.5-flash",
+    model = "gemini-3.5-flash-lite",
     baseUrl = "https://generativelanguage.googleapis.com/v1beta",
   } = config;
 
@@ -36,9 +36,9 @@ export function createGeminiFlashLlmProvider(
           generationConfig: {
             temperature: 0.7,
             maxOutputTokens: 220,
-            thinkingConfig: {
-              thinkingBudget: 0,
-            },
+            thinkingConfig: model.startsWith("gemini-3")
+              ? { thinkingLevel: "MINIMAL" }
+              : { thinkingBudget: 0 },
           },
         }),
         signal: input.signal,

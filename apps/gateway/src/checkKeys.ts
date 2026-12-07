@@ -59,7 +59,8 @@ async function checkLlm(): Promise<ProbeResult> {
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
 
   const useOpenAi = preferred === "openai" || (!geminiKey && Boolean(openaiKey));
-  const label = useOpenAi ? "OpenAI Streaming LLM" : "Gemini 2.5 Flash LLM";
+  const geminiModel = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const label = useOpenAi ? "OpenAI Streaming LLM" : `Gemini Streaming LLM (${geminiModel})`;
 
   if (!geminiKey && !openaiKey) {
     return { name: label, ok: false, detail: "未設定 GEMINI_API_KEY 或 OPENAI_API_KEY" };
@@ -72,7 +73,7 @@ async function checkLlm(): Promise<ProbeResult> {
       })
     : createGeminiFlashLlmProvider({
         apiKey: geminiKey!,
-        model: process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+        model: geminiModel,
       });
 
   const controller = new AbortController();
