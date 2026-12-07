@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import { useEffect, useMemo, useRef } from "react";
 import { StyleSheet } from "react-native";
@@ -12,6 +13,7 @@ import { createSupabaseAuthClient } from "./src/auth/supabaseAuthClient";
 import { createNativeStreamingRecorder } from "./src/audio/pcmAudioRecorder";
 import { createStreamingAudioPlayer } from "./src/audio/streamingAudioPlayer";
 import { ConversationScreen } from "./src/screens/ConversationScreen";
+import { createDisplayModeStore } from "./src/session/displayModeStore";
 import {
   type ConversationController,
   createConversationController,
@@ -46,6 +48,12 @@ export default function App() {
   }, []);
 
   const controllerRef = useRef<ConversationController | null>(null);
+
+  const displayModeStore = useMemo(() => {
+    const store = createDisplayModeStore({ storage: AsyncStorage });
+    void store.load();
+    return store;
+  }, []);
 
   const account = useMemo(
     () =>
@@ -117,6 +125,7 @@ export default function App() {
         <ConversationScreen
           controller={controller}
           account={account}
+          displayModeStore={displayModeStore}
           gatewayUrl={gatewayUrl}
         />
       </SafeAreaProvider>

@@ -20,6 +20,7 @@ import Animated, {
   useAnimatedStyle,
 } from "react-native-reanimated";
 import { playHaptic } from "../haptics";
+import type { ConversationDisplayMode } from "../../session/displayModeStore";
 import {
   colors,
   elevation,
@@ -45,6 +46,9 @@ export interface ConversationTopBarProps {
   chineseRescueEnabled: boolean;
   onToggleChineseRescue: (enabled: boolean) => void;
   onOpenSettings: () => void;
+  /** Whether the transcript or the voice-only character is on screen. */
+  displayMode: ConversationDisplayMode;
+  onToggleDisplayMode: () => void;
   /** Five quick taps on the title; the screen opens the developer panel. */
   onSecretGesture: () => void;
   /**
@@ -71,6 +75,8 @@ export function ConversationTopBar({
   chineseRescueEnabled,
   onToggleChineseRescue,
   onOpenSettings,
+  displayMode,
+  onToggleDisplayMode,
   onSecretGesture,
   onLayoutHeight,
 }: ConversationTopBarProps) {
@@ -121,6 +127,31 @@ export function ConversationTopBar({
             enabled={chineseRescueEnabled}
             onToggle={onToggleChineseRescue}
           />
+
+          {/* The icon shows the view a tap switches to. */}
+          <SoftPressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              displayMode === "transcript" ? "切換成只講話" : "切換成顯示對話文字"
+            }
+            onPress={() => {
+              playHaptic("selectionChanged");
+              onToggleDisplayMode();
+            }}
+            style={styles.touchTarget}
+          >
+            <View style={styles.iconButton}>
+              <Ionicons
+                name={
+                  displayMode === "transcript"
+                    ? "person-outline"
+                    : "chatbubbles-outline"
+                }
+                size={ICON_SIZE}
+                color={colors.inkPrimary}
+              />
+            </View>
+          </SoftPressable>
 
           <SoftPressable
             accessibilityRole="button"

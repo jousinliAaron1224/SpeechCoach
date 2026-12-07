@@ -11,20 +11,30 @@ export function isTtsSpeed(value: unknown): value is TtsSpeed {
   return TTS_SPEED_OPTIONS.some((speed) => speed === value);
 }
 
+export type VoiceGender = "female" | "male";
+
 export interface VoiceOption {
   voiceId: string;
   /** Traditional Chinese label shown in settings. */
   label: string;
+  /** Who the voice sounds like; picks the character shown in voice-only mode. */
+  gender: VoiceGender;
 }
 
 export const VOICE_OPTIONS: readonly VoiceOption[] = [
-  { voiceId: "Ashley", label: "美式・溫暖女聲" },
-  { voiceId: "Oliver", label: "美式・清晰男聲" },
-  { voiceId: "Eleanor", label: "英式・親切女聲" },
-  { voiceId: "Duncan", label: "英式・沉穩男聲" },
-  { voiceId: "Jarrah", label: "澳洲・隨和男聲" },
-  { voiceId: "Kabir", label: "印度英語・穩健男聲" },
+  { voiceId: "Ashley", label: "美式・溫暖女聲", gender: "female" },
+  { voiceId: "Oliver", label: "美式・清晰男聲", gender: "male" },
+  { voiceId: "Eleanor", label: "英式・親切女聲", gender: "female" },
+  { voiceId: "Duncan", label: "英式・沉穩男聲", gender: "male" },
+  { voiceId: "Jarrah", label: "澳洲・隨和男聲", gender: "male" },
+  { voiceId: "Kabir", label: "印度英語・穩健男聲", gender: "male" },
 ];
+
+/** Gender of a voice; null or an unknown id means the default (first) voice. */
+export function voiceGenderOf(voiceId: string | null): VoiceGender {
+  const voice = VOICE_OPTIONS.find((option) => option.voiceId === voiceId);
+  return (voice ?? VOICE_OPTIONS[0]!).gender;
+}
 
 export function isVoiceId(value: unknown): value is string {
   return VOICE_OPTIONS.some((voice) => voice.voiceId === value);

@@ -1,6 +1,7 @@
 /**
- * Conversation stage: the message list fills the screen, the top bar floats over its
- * top and the voice dock over its bottom. The list is padded by the measured heights
+ * Conversation stage: the message list (or, in voice-only mode, a faceless character
+ * with no text at all) fills the screen, the top bar floats over its top and the voice
+ * dock over its bottom. The list is padded by the measured heights
  * of whatever floats over it, so nothing a learner needs to read is ever covered.
  *
  * Composition only: every piece is presentational and the conversation controller
@@ -12,7 +13,10 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AccountController } from "../auth/createAccountController";
+import { voiceGenderOf } from "@speechcoach/protocol";
 import type { ConversationController } from "../session/createConversationController";
+import type { DisplayModeStore } from "../session/displayModeStore";
+import { AvatarStage } from "../ui/avatar/AvatarStage";
 import {
   ConversationTopBar,
   MessageList,
@@ -27,6 +31,8 @@ import { SettingsSheet } from "./SettingsSheet";
 export interface ConversationScreenProps {
   controller: ConversationController;
   account: AccountController;
+  /** The remembered choice between the transcript and voice only. */
+  displayModeStore: DisplayModeStore;
   /** Shown only in the hidden developer panel. */
   gatewayUrl: string;
 }
@@ -41,6 +47,7 @@ const ESTIMATED_DOCK_HEIGHT = 244;
 export function ConversationScreen({
   controller,
   account,
+  displayModeStore,
   gatewayUrl,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
@@ -48,6 +55,12 @@ export function ConversationScreen({
     controller.subscribe,
     controller.getState,
     controller.getState,
+  );
+
+  const displayMode = useSyncExternalStore(
+    displayModeStore.subscribe,
+    displayModeStore.getMode,
+    displayModeStore.getMode,
   );
 
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -95,18 +108,27 @@ export function ConversationScreen({
     <View style={styles.screen}>
       <StatusBar style="dark" />
 
-      <MessageList
-        messages={state.messages}
-        liveUserTranscript={state.liveUserTranscript}
-        phase={state.phase}
-        canReplayLastReply={state.canReplayLastReply}
-        isReplayingLastReply={state.isReplayingLastReply}
-        ttsSpeed={state.ttsSpeed}
-        onReplayLastReply={controller.replayLastReply}
-        onSelectTtsSpeed={controller.setTtsSpeed}
-        topPadding={topBarHeight + noticeHeight}
-        bottomPadding={listBottomPadding}
-      />
+      {displayMode === "voiceOnly" ? (
+        <AvatarStage
+          gender={voiceGenderOf(state.voiceId)}
+          phase={state.phase}
+          topPadding={topBarHeight + noticeHeight}
+          bottomPadding={listBottomPadding}
+        />
+      ) : (
+        <MessageList
+          messages={state.messages}
+          liveUserTranscript={state.liveUserTranscript}
+          phase={state.phase}
+          canReplayLastReply={state.canReplayLastReply}
+          isReplayingLastReply={state.isReplayingLastReply}
+          ttsSpeed={state.ttsSpeed}
+          onReplayLastReply={controller.replayLastReply}
+          onSelectTtsSpeed={controller.setTtsSpeed}
+          topPadding={topBarHeight + noticeHeight}
+          bottomPadding={listBottomPadding}
+        />
+      )}
 
       <ConversationTopBar
         title={SCREEN_TITLE}
@@ -114,6 +136,8 @@ export function ConversationScreen({
         chineseRescueEnabled={state.chineseRescueEnabled}
         onToggleChineseRescue={controller.setChineseRescueEnabled}
         onOpenSettings={openSettings}
+        displayMode={displayMode}
+        onToggleDisplayMode={displayModeStore.toggle}
         onSecretGesture={toggleDevPanel}
         onLayoutHeight={setTopBarHeight}
       />
