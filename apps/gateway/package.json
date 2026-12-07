@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=../../.env --env-file-if-exists=.env ../../node_modules/.bin/tsx watch src/server.ts",
     "start": "node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx src/server.ts",
+    "check:keys": "node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx src/checkKeys.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

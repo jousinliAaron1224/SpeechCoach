@@ -175,7 +175,12 @@ export function createConversationController(
     });
 
     const startTask = recorder.start((pcmBase64) => {
-      if (core.phase !== "recording" || activeTurnId !== turnId) return;
+      if (
+        (core.phase !== "recording" && core.phase !== "processing") ||
+        activeTurnId !== turnId
+      ) {
+        return;
+      }
       socket?.send({
         type: "turn.audio",
         turnId,

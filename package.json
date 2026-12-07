@@ -9,6 +9,7 @@
   "scripts": {
     "dev:gateway": "npm --workspace @speechcoach/gateway run dev",
     "dev:mobile": "npm --workspace @speechcoach/mobile run start",
+    "check:keys": "npm --workspace @speechcoach/gateway run check:keys",
     "typecheck": "npm --workspace @speechcoach/protocol run typecheck && npm --workspace @speechcoach/gateway run typecheck && npm --workspace @speechcoach/mobile run typecheck",
     "test": "npm --workspace @speechcoach/gateway run test && npm --workspace @speechcoach/mobile run test"
   },
