@@ -15,6 +15,17 @@
 
 對話畫面底部的「即時切中文求救」開關可隨時切換。開啟時若發言含中文，閘道會把該輪視為求救輪次：不推進主對話，改回傳 2–3 句符合上下文的英文建議（附中文說明，可點「試聽」），跟著唸出其中一句後對話照常接續。關閉時說中文不會出現建議卡片。`mock` 模式下每第 4 句模擬發言會切成中文，方便離線體驗。
 
+## 帳號、對話紀錄與語音快取（Supabase）
+
+在根目錄 `.env` 填入 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（secret key，只給閘道用）與 `EXPO_PUBLIC_SUPABASE_URL`、`EXPO_PUBLIC_SUPABASE_ANON_KEY`（publishable key，給 App 用）後：
+
+- App 開啟時自動以匿名身分登入（免註冊試用），可在「設定」用 Email 建立帳號並保留既有紀錄，或登入既有帳號。
+- 閘道會驗證每條連線的登入憑證，並把每輪對話、求救輪次、AI 回覆語音（WAV，存於私有 bucket `tts-audio`）與成本遙測寫入資料庫。資料庫暫時無法寫入時對話照常進行。
+- 防濫用：單場 15 輪／12 分鐘的溫和提醒、同一帳號只保留一條語音連線、匿名使用者依裝置限制每小時開場次數（`ANON_SESSION_STARTS_PER_HOUR`，預設 30）。
+- 資料表定義在 `supabase/migrations/`，依檔名順序套用。新增資料表時記得明確 `grant` 給 `service_role`。
+
+未填 Supabase 設定時，閘道與 App 會以不需登入、不保存紀錄的方式運作，方便離線開發。
+
 ## 本機快速啟動
 
 1. 複製環境變數範本（未填入外部 API 金鑰時預設以 `AI_PROVIDER_MODE=mock` 啟動本機串流模擬模式，可直接體驗完整語音互動與播放流程；填入 Deepgram、Gemini/OpenAI 與 Inworld 金鑰並設為 `AI_PROVIDER_MODE=live` 即可切換真實串流模型）：
