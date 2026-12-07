@@ -27,26 +27,41 @@ import {
 } from "./src/transport/wsGatewayTransport";
 
 export default function App() {
-  const controller = useMemo(() => {
+  const gatewayUrl = useMemo(() => {
+    const manifestDebuggerHost = (
+      Constants.manifest2 as
+        | { extra?: { expoGo?: { debuggerHost?: string } } }
+        | null
+        | undefined
+    )?.extra?.expoGo?.debuggerHost;
     const hostHint =
-      Constants.expoConfig?.hostUri ?? Constants.experienceUrl ?? null;
-
-    return createConversationController({
-      transport: createWebSocketGatewayTransport(resolveGatewayWsUrl(hostHint)),
-      recorder: createNativeStreamingRecorder(),
-      player: createStreamingAudioPlayer(),
-      onTurnTtfaMeasured({ turnId, ttfaMs }) {
-        console.info(
-          JSON.stringify({
-            event: "turn.ttfa",
-            turnId,
-            ttfaMs,
-            underOneSecond: ttfaMs < 1_000,
-          }),
-        );
-      },
-    });
+      Constants.expoConfig?.hostUri ??
+      manifestDebuggerHost ??
+      Constants.experienceUrl ??
+      Constants.linkingUri ??
+      null;
+    return resolveGatewayWsUrl(hostHint);
   }, []);
+
+  const controller = useMemo(
+    () =>
+      createConversationController({
+        transport: createWebSocketGatewayTransport(gatewayUrl),
+        recorder: createNativeStreamingRecorder(),
+        player: createStreamingAudioPlayer(),
+        onTurnTtfaMeasured({ turnId, ttfaMs }) {
+          console.info(
+            JSON.stringify({
+              event: "turn.ttfa",
+              turnId,
+              ttfaMs,
+              underOneSecond: ttfaMs < 1_000,
+            }),
+          );
+        },
+      }),
+    [gatewayUrl],
+  );
 
   useEffect(() => {
     controller.connect();
@@ -55,13 +70,15 @@ export default function App() {
     };
   }, [controller]);
 
-  return <ConversationScreen controller={controller} />;
+  return <ConversationScreen controller={controller} gatewayUrl={gatewayUrl} />;
 }
 
 export function ConversationScreen({
   controller,
+  gatewayUrl,
 }: {
   controller: ConversationController;
+  gatewayUrl?: string;
 }) {
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(
     null,
@@ -169,6 +186,12 @@ export function ConversationScreen({
         {state.bannerMessage ? (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>{state.bannerMessage}</Text>
+          </View>
+        ) : state.connectionStatus === "disconnected" && gatewayUrl ? (
+          <View style={styles.banner}>
+            <Text style={styles.bannerText}>
+              無法連線至語音閘道（{gatewayUrl}），請確認電腦已執行 npm run dev:gateway 且手機與電腦在同一 Wi-Fi。
+            </Text>
           </View>
         ) : null}
 
