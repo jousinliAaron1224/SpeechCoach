@@ -44,7 +44,7 @@ export function createInworldRealtimeTtsProvider(
           voiceId: input.voice?.voiceId ?? defaultVoiceId,
           modelId,
           audioConfig: {
-            audioEncoding: "LINEAR16",
+            audioEncoding: "PCM",
             sampleRateHertz: sampleRateHz,
             speakingRate: input.voice?.speakingRate ?? 1.0,
           },
@@ -59,17 +59,11 @@ export function createInworldRealtimeTtsProvider(
         );
       }
 
-      let isFirstChunk = true;
       let trailingOddByte: number | null = null;
 
       for await (const line of readUtf8Lines(response.body)) {
-        const chunk = decodeInworldNdjsonLine(
-          line,
-          isFirstChunk,
-          trailingOddByte,
-        );
+        const chunk = decodeInworldNdjsonLine(line, trailingOddByte);
         if (chunk) {
-          isFirstChunk = false;
           trailingOddByte = chunk.nextOddByte;
           if (chunk.pcmBytes.byteLength > 0) {
             yield { pcmBytes: chunk.pcmBytes, sampleRateHz };
@@ -80,9 +74,8 @@ export function createInworldRealtimeTtsProvider(
   };
 }
 
-function decodeInworldNdjsonLine(
+export function decodeInworldNdjsonLine(
   line: string,
-  isFirstChunk: boolean,
   carryByte: number | null,
 ): { pcmBytes: Uint8Array; nextOddByte: number | null } | null {
   const parsed = JSON.parse(line) as InworldStreamChunkPayload;
@@ -90,7 +83,8 @@ function decodeInworldNdjsonLine(
   if (!base64Audio) return null;
 
   const decoded = new Uint8Array(Buffer.from(base64Audio, "base64"));
-  const rawBytes = isFirstChunk ? stripWavHeaderIfPresent(decoded) : decoded;
+  // Defensively strip any per-chunk RIFF/WAVE header (e.g. if LINEAR16/WAV framing is returned)
+  const rawBytes = stripWavHeaderIfPresent(decoded);
 
   let combined: Uint8Array;
   if (carryByte !== null) {

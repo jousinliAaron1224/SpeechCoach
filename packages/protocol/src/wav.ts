@@ -28,23 +28,57 @@ export function encodePcm16MonoWav(pcmBytes: Uint8Array, sampleRateHz: number): 
 }
 
 /**
- * Strips a leading 44-byte RIFF/WAVE header if a TTS provider includes one on the first LINEAR16 chunk.
+ * Strips a leading RIFF/WAVE header (standard 44-byte or extended with extra chunks
+ * such as LIST/JUNK/fact) if a TTS provider includes one on a PCM/LINEAR16 chunk.
  */
 export function stripWavHeaderIfPresent(bytes: Uint8Array): Uint8Array {
   if (
-    bytes.byteLength >= WAV_HEADER_BYTES &&
-    bytes[0] === 0x52 && // 'R'
-    bytes[1] === 0x49 && // 'I'
-    bytes[2] === 0x46 && // 'F'
-    bytes[3] === 0x46 && // 'F'
-    bytes[8] === 0x57 && // 'W'
-    bytes[9] === 0x41 && // 'A'
-    bytes[10] === 0x56 && // 'V'
-    bytes[11] === 0x45 // 'E'
+    bytes.byteLength < WAV_HEADER_BYTES ||
+    bytes[0] !== 0x52 || // 'R'
+    bytes[1] !== 0x49 || // 'I'
+    bytes[2] !== 0x46 || // 'F'
+    bytes[3] !== 0x46 || // 'F'
+    bytes[8] !== 0x57 || // 'W'
+    bytes[9] !== 0x41 || // 'A'
+    bytes[10] !== 0x56 || // 'V'
+    bytes[11] !== 0x45 // 'E'
   ) {
-    return bytes.subarray(WAV_HEADER_BYTES);
+    return bytes;
   }
-  return bytes;
+
+  // Walk RIFF subchunks starting after "RIFF" + size(4) + "WAVE" (offset 12)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const isDataChunk =
+      bytes[offset] === 0x64 && // 'd'
+      bytes[offset + 1] === 0x61 && // 'a'
+      bytes[offset + 2] === 0x74 && // 't'
+      bytes[offset + 3] === 0x61; // 'a'
+    const chunkSize = view.getUint32(offset + 4, true);
+    const payloadOffset = offset + 8;
+
+    if (isDataChunk) {
+      // Streaming WAV headers often set dataSize to 0 or 0xFFFFFFFF; clamp to available bytes.
+      if (
+        chunkSize > 0 &&
+        chunkSize < 0xffffffff &&
+        payloadOffset + chunkSize <= bytes.byteLength
+      ) {
+        return bytes.subarray(payloadOffset, payloadOffset + chunkSize);
+      }
+      return bytes.subarray(payloadOffset);
+    }
+
+    // RIFF subchunks are word-aligned (padded to an even byte boundary)
+    const paddedSize = chunkSize + (chunkSize % 2);
+    if (paddedSize < 0 || payloadOffset + paddedSize > bytes.byteLength) {
+      break;
+    }
+    offset = payloadOffset + paddedSize;
+  }
+
+  return bytes.subarray(WAV_HEADER_BYTES);
 }
 
 function writeAscii(target: Uint8Array, offset: number, text: string): void {
