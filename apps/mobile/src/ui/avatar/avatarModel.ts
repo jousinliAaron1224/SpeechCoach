@@ -25,11 +25,6 @@ export const NECKLINE = { cx: 100, cy: 158, rx: 18, ry: 10 } as const;
 export const SHOULDERS_PATH =
   "M22 220 V200 C22 176 44 160 74 158 H126 C156 160 178 176 178 200 V220 Z";
 
-/**
- * Where the head turns and bobs from: the top of the neck, so the head rocks on it
- * like a real one instead of spinning around its own middle.
- */
-export const HEAD_PIVOT = { x: 100, y: 138 } as const;
 /** Centre of the halo and the sound ripples: just behind the head. */
 export const HALO_CENTRE = { x: 100, y: 100 } as const;
 
@@ -92,52 +87,10 @@ export function avatarWidth(input: {
 }
 
 /**
- * How strongly each motion runs in a phase, from 0 (off) to 1 (full). The component
- * springs between these so one state melts into the next.
+ * The character itself never moves; only the halo behind it does. Sizes are shares of
+ * the halo, so every screen size matches.
  */
-export interface MotionWeights {
-  /** Very slow rise and fall of the whole bust. */
-  breathe: number;
-  /** Speech-like bob of the head, with the halo pulsing along. */
-  talk: number;
-  /** Slow thoughtful rocking of the head. */
-  sway: number;
-  /** Leaning in and tilting the head toward the user, then holding still. */
-  lean: number;
-}
-
-const PHASE_WEIGHTS: Record<ConversationPhase, MotionWeights> = {
-  idle: { breathe: 1, talk: 0, sway: 0, lean: 0 },
-  recording: { breathe: 0, talk: 0, sway: 0, lean: 1 },
-  processing: { breathe: 0.4, talk: 0, sway: 1, lean: 0 },
-  playing: { breathe: 0.3, talk: 1, sway: 0, lean: 0 },
-};
-
-export function motionWeightsFor(phase: ConversationPhase): MotionWeights {
-  return PHASE_WEIGHTS[phase];
-}
-
-/** Motion sizes, as shares of the bust width (or degrees), so every screen size matches. */
 export const MOTION = {
-  /** Breathing rise of the whole bust. */
-  breatheRise: 0.012,
-  /** Height of the strongest speech bob. */
-  talkRise: 0.022,
-  /** Head rock while talking, in degrees. */
-  talkTiltDeg: 1.4,
-  /** Period of the talking head rock; deliberately out of step with the beats. */
-  talkTiltPeriodMs: 2300,
-  /** Head rock while thinking, in degrees. */
-  swayDeg: 3.5,
-  /** Small side drift of the head while thinking. */
-  swayDrift: 0.006,
-  swayPeriodMs: 5200,
-  /** Head tilt while listening, in degrees. */
-  leanTiltDeg: -5,
-  /** The listening bust comes this much closer (scale). */
-  leanScale: 0.035,
-  /** The listening head dips toward the user. */
-  leanDrop: 0.01,
   /** Halo swell at the strongest speech beat. */
   haloTalkSwell: 0.04,
   /** One sound ripple's trip from the halo edge outward. */
@@ -147,8 +100,8 @@ export const MOTION = {
 } as const;
 
 /**
- * One syllable-like beat of the talking bob: how long it lasts and how high it lifts
- * the head (0 is a pause). Uneven lengths and heights, with short pauses between
+ * One syllable-like beat of the speaking halo: how long it lasts and how far it
+ * swells (0 is a pause). Uneven lengths and heights, with short pauses between
  * phrases, so the loop reads as speech rather than a metronome.
  */
 export interface SpeechBeat {
@@ -179,10 +132,10 @@ export const SPEECH_BEATS: readonly SpeechBeat[] = [
 export const SPEECH_CYCLE_MS = SPEECH_BEATS.reduce((sum, beat) => sum + beat.ms, 0);
 
 /**
- * Speech bob at a moment, 0 to 1. Each beat is a smooth hump (sin squared) that
+ * Speech pulse at a moment, 0 to 1. Each beat is a smooth hump (sin squared) that
  * starts and ends at rest with no jolt, so beats join seamlessly.
  */
-export function speechBob(timeMs: number): number {
+export function speechPulse(timeMs: number): number {
   "worklet";
   let t = timeMs % SPEECH_CYCLE_MS;
   if (t < 0) t += SPEECH_CYCLE_MS;
@@ -201,12 +154,6 @@ export function speechBob(timeMs: number): number {
 export function breath(timeMs: number, periodMs: number): number {
   "worklet";
   return 0.5 - 0.5 * Math.cos((2 * Math.PI * timeMs) / periodMs);
-}
-
-/** A smooth swing from -1 to 1 and back over one period. */
-export function swing(timeMs: number, periodMs: number): number {
-  "worklet";
-  return Math.sin((2 * Math.PI * timeMs) / periodMs);
 }
 
 /**
@@ -228,19 +175,6 @@ export function ripple(
       MOTION.rippleStartScale +
       (MOTION.rippleEndScale - MOTION.rippleStartScale) * progress,
     opacity: appear * fade * fade,
-  };
-}
-
-/**
- * Distance in points from the centre of a bust layer `width` wide to the head pivot.
- * The head turns around the pivot by translating there, rotating and translating
- * back, which every platform (the web included) handles the same way.
- */
-export function headPivotOffset(width: number): { x: number; y: number } {
-  const scale = width / AVATAR_VIEWBOX.width;
-  return {
-    x: (HEAD_PIVOT.x - AVATAR_VIEWBOX.width / 2) * scale,
-    y: (HEAD_PIVOT.y - AVATAR_VIEWBOX.height / 2) * scale,
   };
 }
 

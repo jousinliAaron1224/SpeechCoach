@@ -2,14 +2,12 @@
  * The voice-only conversation stage: a faceless, flat head-and-shoulders character
  * centred between the floating top bar and the voice dock, with no text at all.
  *
- * The character shows the turn without words:
- * - idle: very slow breathing;
- * - recording: leans in and tilts its head toward the user, then holds still;
- * - processing: a slow, thoughtful rocking of the head;
- * - playing: a soft, uneven speech-like bob with the halo swelling on each beat and
- *   sound ripples drifting outward.
- * Under Reduce Motion nothing moves; only the halo's opacity softly pulses while the
- * AI speaks, and its colour still follows the turn.
+ * The character itself never moves. The halo behind it shows the turn without words:
+ * - its colour follows the turn, matching the mic button;
+ * - idle: a very slow breath;
+ * - playing: an uneven speech-like swell on each beat, with sound ripples drifting
+ *   outward.
+ * Under Reduce Motion the halo only softly pulses its opacity while the AI speaks.
  */
 import React, { memo, useCallback, useEffect } from "react";
 import { StyleSheet, useWindowDimensions, View } from "react-native";
@@ -44,11 +42,8 @@ import {
   SHOULDERS_PATH,
   avatarWidth,
   breath,
-  headPivotOffset,
-  motionWeightsFor,
   ripple,
-  speechBob,
-  swing,
+  speechPulse,
 } from "./avatarModel";
 
 export interface AvatarStageProps {
@@ -107,11 +102,9 @@ export const AvatarStage = memo(function AvatarStage({
   const height = width * AVATAR_ASPECT;
 
   const clock = useSharedValue(0);
-  // How strongly each motion runs right now, 0 to 1 (see motionWeightsFor).
+  // How strongly the halo breathes and pulses with speech right now, 0 to 1.
   const breathe = useSharedValue(0);
   const talk = useSharedValue(0);
-  const sway = useSharedValue(0);
-  const lean = useSharedValue(0);
   const haloColor = useSharedValue<string>(HALO_COLORS[phase]);
   const haloOpacity = useSharedValue(phase === "idle" ? HALO_IDLE_OPACITY : 1);
   const rippleVisibility = useSharedValue(0);
@@ -127,24 +120,22 @@ export const AvatarStage = memo(function AvatarStage({
   );
   const frameCallback = useFrameCallback(tick, false);
   useEffect(() => {
-    // While listening the character holds still, so the clock rests too
-    frameCallback.setActive(!reduceMotion && phase !== "recording");
+    // The halo only moves while idle or speaking, so the clock rests otherwise
+    frameCallback.setActive(
+      !reduceMotion && (phase === "idle" || phase === "playing"),
+    );
   }, [frameCallback, reduceMotion, phase]);
 
-  // Movement: spring each motion's strength toward the new turn's, so states melt
-  // into each other. Under Reduce Motion everything rests at zero.
+  // Ease the halo's motion in and out with the turn. Under Reduce Motion it rests.
   useEffect(() => {
-    const weights = motionWeightsFor(phase);
     const targets: [SharedValue<number>, number][] = [
-      [breathe, weights.breathe],
-      [talk, weights.talk],
-      [sway, weights.sway],
-      [lean, weights.lean],
+      [breathe, phase === "idle" ? 1 : 0],
+      [talk, phase === "playing" ? 1 : 0],
     ];
     for (const [value, target] of targets) {
       value.value = reduceMotion ? 0 : withSpring(target, springs.gentle);
     }
-  }, [phase, reduceMotion, breathe, talk, sway, lean]);
+  }, [phase, reduceMotion, breathe, talk]);
 
   // Colour and opacity: calm fades that never bounce.
   useEffect(() => {
@@ -187,46 +178,12 @@ export const AvatarStage = memo(function AvatarStage({
   const haloStyle = useAnimatedStyle(() => {
     const t = clock.value;
     const swell =
-      talk.value * MOTION.haloTalkSwell * speechBob(t) +
+      talk.value * MOTION.haloTalkSwell * speechPulse(t) +
       breathe.value * HALO_BREATH_SWELL * breath(t, effects.breathingMs);
     return {
       backgroundColor: haloColor.value,
       opacity: haloOpacity.value,
       transform: [{ scale: 1 + swell }],
-    };
-  });
-
-  const bodyStyle = useAnimatedStyle(() => {
-    const rise =
-      breathe.value * MOTION.breatheRise * width * breath(clock.value, effects.breathingMs);
-    return {
-      transform: [
-        { translateY: -rise },
-        { scale: 1 + lean.value * MOTION.leanScale },
-      ],
-    };
-  });
-
-  const pivot = headPivotOffset(width);
-  const headStyle = useAnimatedStyle(() => {
-    const t = clock.value;
-    const bob = talk.value * speechBob(t);
-    const rocking = swing(t, MOTION.swayPeriodMs);
-    const lift = -bob * MOTION.talkRise * width + lean.value * MOTION.leanDrop * width;
-    const drift = sway.value * MOTION.swayDrift * width * rocking;
-    const tilt =
-      talk.value * MOTION.talkTiltDeg * swing(t, MOTION.talkTiltPeriodMs) +
-      sway.value * MOTION.swayDeg * rocking +
-      lean.value * MOTION.leanTiltDeg;
-    // Rotate around the top of the neck: move there, turn, move back.
-    return {
-      transform: [
-        { translateX: pivot.x + drift },
-        { translateY: pivot.y + lift },
-        { rotate: `${tilt}deg` },
-        { translateX: -pivot.x },
-        { translateY: -pivot.y },
-      ],
     };
   });
 
@@ -252,41 +209,27 @@ export const AvatarStage = memo(function AvatarStage({
         ))}
         <Animated.View style={[styles.disc, haloFrame, haloStyle]} />
 
-        <Animated.View style={[StyleSheet.absoluteFill, bodyStyle]}>
-          {hair.back ? (
-            <Animated.View style={[StyleSheet.absoluteFill, headStyle]}>
-              <Svg width={width} height={height} viewBox={VIEWBOX}>
-                <Path d={hair.back} fill={PALETTE.hair} />
-              </Svg>
-            </Animated.View>
-          ) : null}
-
-          <Svg style={StyleSheet.absoluteFill} width={width} height={height} viewBox={VIEWBOX}>
-            <Rect
-              x={NECK.x}
-              y={NECK.y}
-              width={NECK.width}
-              height={NECK.height}
-              rx={NECK.radius}
-              fill={PALETTE.skinShade}
-            />
-            <Path d={SHOULDERS_PATH} fill={PALETTE.shirt} />
-            <Ellipse
-              cx={NECKLINE.cx}
-              cy={NECKLINE.cy}
-              rx={NECKLINE.rx}
-              ry={NECKLINE.ry}
-              fill={PALETTE.skinShade}
-            />
-          </Svg>
-
-          <Animated.View style={[StyleSheet.absoluteFill, headStyle]}>
-            <Svg width={width} height={height} viewBox={VIEWBOX}>
-              <Ellipse cx={HEAD.cx} cy={HEAD.cy} rx={HEAD.rx} ry={HEAD.ry} fill={PALETTE.skin} />
-              <Path d={hair.front} fill={PALETTE.hair} />
-            </Svg>
-          </Animated.View>
-        </Animated.View>
+        <Svg style={StyleSheet.absoluteFill} width={width} height={height} viewBox={VIEWBOX}>
+          {hair.back ? <Path d={hair.back} fill={PALETTE.hair} /> : null}
+          <Rect
+            x={NECK.x}
+            y={NECK.y}
+            width={NECK.width}
+            height={NECK.height}
+            rx={NECK.radius}
+            fill={PALETTE.skinShade}
+          />
+          <Path d={SHOULDERS_PATH} fill={PALETTE.shirt} />
+          <Ellipse
+            cx={NECKLINE.cx}
+            cy={NECKLINE.cy}
+            rx={NECKLINE.rx}
+            ry={NECKLINE.ry}
+            fill={PALETTE.skinShade}
+          />
+          <Ellipse cx={HEAD.cx} cy={HEAD.cy} rx={HEAD.rx} ry={HEAD.ry} fill={PALETTE.skin} />
+          <Path d={hair.front} fill={PALETTE.hair} />
+        </Svg>
       </View>
     </View>
   );

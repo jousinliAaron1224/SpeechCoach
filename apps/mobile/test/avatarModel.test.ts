@@ -9,10 +9,8 @@ import {
   SPEECH_CYCLE_MS,
   avatarWidth,
   breath,
-  headPivotOffset,
-  motionWeightsFor,
   ripple,
-  speechBob,
+  speechPulse,
 } from "../src/ui/avatar/avatarModel";
 
 describe("avatarWidth", () => {
@@ -47,7 +45,7 @@ describe("avatarWidth", () => {
   });
 });
 
-describe("speechBob", () => {
+describe("speechPulse", () => {
   it("has uneven beats and real pauses, so it does not read as a metronome", () => {
     const lengths = new Set(SPEECH_BEATS.map((beat) => beat.ms));
     expect(lengths.size).toBeGreaterThan(SPEECH_BEATS.length / 2);
@@ -58,24 +56,24 @@ describe("speechBob", () => {
   it("starts and ends every beat at rest and peaks mid-beat at the beat's lift", () => {
     let start = 0;
     for (const beat of SPEECH_BEATS) {
-      expect(speechBob(start)).toBeCloseTo(0, 6);
-      expect(speechBob(start + beat.ms / 2)).toBeCloseTo(beat.lift, 6);
+      expect(speechPulse(start)).toBeCloseTo(0, 6);
+      expect(speechPulse(start + beat.ms / 2)).toBeCloseTo(beat.lift, 6);
       start += beat.ms;
     }
   });
 
   it("stays between 0 and 1, loops, and moves smoothly", () => {
-    let previous = speechBob(0);
+    let previous = speechPulse(0);
     for (let t = 1; t <= SPEECH_CYCLE_MS * 2; t += 1) {
-      const value = speechBob(t);
+      const value = speechPulse(t);
       expect(value).toBeGreaterThanOrEqual(0);
       expect(value).toBeLessThanOrEqual(1);
       // At 1 ms steps the head never jumps (shortest beat is 150 ms).
       expect(Math.abs(value - previous)).toBeLessThan(0.03);
       previous = value;
     }
-    expect(speechBob(1234 + SPEECH_CYCLE_MS)).toBeCloseTo(speechBob(1234), 9);
-    expect(speechBob(-10)).toBeCloseTo(speechBob(SPEECH_CYCLE_MS - 10), 9);
+    expect(speechPulse(1234 + SPEECH_CYCLE_MS)).toBeCloseTo(speechPulse(1234), 9);
+    expect(speechPulse(-10)).toBeCloseTo(speechPulse(SPEECH_CYCLE_MS - 10), 9);
   });
 });
 
@@ -103,25 +101,11 @@ describe("breath and ripple", () => {
   });
 });
 
-describe("motionWeightsFor", () => {
-  it("gives each turn its own motion", () => {
-    expect(motionWeightsFor("idle")).toMatchObject({ breathe: 1, talk: 0, sway: 0, lean: 0 });
-    expect(motionWeightsFor("recording")).toEqual({ breathe: 0, talk: 0, sway: 0, lean: 1 });
-    expect(motionWeightsFor("processing").sway).toBe(1);
-    expect(motionWeightsFor("playing").talk).toBe(1);
-  });
-});
-
 describe("shapes and helpers", () => {
   it("draws the two characters with different hair only", () => {
     expect(HAIR.female.front).not.toBe(HAIR.male.front);
     expect(HAIR.female.back).not.toBeNull();
     expect(HAIR.male.back).toBeNull();
-  });
-
-  it("turns the head around the top of the neck at every size", () => {
-    expect(headPivotOffset(200)).toEqual({ x: 0, y: 28 });
-    expect(headPivotOffset(100)).toEqual({ x: 0, y: 14 });
   });
 
   it("describes every turn in Traditional Chinese for screen readers", () => {
