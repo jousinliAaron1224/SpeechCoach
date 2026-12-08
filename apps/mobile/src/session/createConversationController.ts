@@ -7,9 +7,21 @@ import type {
   GatewayToClientEvent,
   RecordingGestureMode,
   RescueSuggestion,
+  RewriteSuggestion,
   ServerTurnMetrics,
   VoiceErrorCode,
 } from "@speechcoach/protocol";
+import {
+  INITIAL_BUBBLE_ASSIST_STATE,
+  beginAssistRequest,
+  beginRemove,
+  beginSave,
+  failSave,
+  finishRemove,
+  reduceBubbleAssistEvent,
+  resetForNewConnection,
+  type BubbleAssistState,
+} from "./bubbleAssistModel";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 export type ConversationPhase = "idle" | "recording" | "processing" | "playing";
@@ -79,6 +91,8 @@ export interface ConversationViewState {
   canReplayLastReply: boolean;
   /** The latest AI reply is being played again right now. */
   isReplayingLastReply: boolean;
+  /** Translations, better ways to say it and saves of tapped bubbles (see bubbleAssistModel). */
+  bubbleAssist: BubbleAssistState;
 }
 
 /** Preferences that follow the user across devices once stored in their profile. */
@@ -156,6 +170,11 @@ export interface CreateConversationControllerOptions {
    * Defaults to `setTimeout`.
    */
   scheduleTimer?: (callback: () => void, delayMs: number) => () => void;
+  /**
+   * Removes a saved expression from the user's collection (the gateway only adds).
+   * Without it a saved expression cannot be taken back from a bubble.
+   */
+  removeSavedExpression?: (expressionId: string) => Promise<void>;
 }
 
 export interface ConversationController {
@@ -190,6 +209,13 @@ export interface ConversationController {
   replayLastReply(): void;
   /** Clears the conversation on screen and reconnects, e.g. after switching accounts. */
   startFreshConversation(): void;
+  /**
+   * A bubble was opened: asks for its translation (AI reply) or better ways to say it
+   * (user line), unless the answer is already here or on its way.
+   */
+  requestBubbleAssist(messageId: string): void;
+  /** Saves a suggested sentence to the user's collection, or removes it when saved. */
+  toggleSavedExpression(suggestion: RewriteSuggestion, sourceTurnId: string): void;
   dispose(): Promise<void>;
 }
 
@@ -238,6 +264,7 @@ interface InternalCoreState {
   voiceId: string | null;
   canReplayLastReply: boolean;
   isReplayingLastReply: boolean;
+  bubbleAssist: BubbleAssistState;
 }
 
 interface CachedReplyAudio {
@@ -258,6 +285,7 @@ export function createConversationController(
     onPreferencesChanged,
     onHaptic,
     scheduleTimer = scheduleWithSetTimeout,
+    removeSavedExpression,
   } = options;
 
   let socket: GatewaySocketHandle | null = null;
@@ -289,6 +317,7 @@ export function createConversationController(
   let cancelReconnectTimer: (() => void) | null = null;
   let recorderOpsInFlight = 0;
   let recorderTail: Promise<void> = Promise.resolve();
+  let bubbleRequestCounter = 0;
 
   let core: InternalCoreState = {
     connectionStatus: "disconnected",
@@ -305,6 +334,7 @@ export function createConversationController(
     voiceId: null,
     canReplayLastReply: false,
     isReplayingLastReply: false,
+    bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
@@ -640,7 +670,12 @@ export function createConversationController(
   ) => {
     if (interruptReplay) stopReplay();
     dropTurnInProgress();
-    updateCore({ connectionStatus: "disconnected", connectionNotice: notice });
+    updateCore({
+      connectionStatus: "disconnected",
+      connectionNotice: notice,
+      // The gateway forgot this connection's turns; answers already here are kept
+      bubbleAssist: resetForNewConnection(core.bubbleAssist),
+    });
   };
 
   const handleUnexpectedClose = () => {
@@ -681,6 +716,11 @@ export function createConversationController(
     ) {
       // The user threw this recording away; nothing about it belongs on screen
       return;
+    }
+    // Bubble help and saves keep their own state; turn completions also feed it
+    const nextBubbleAssist = reduceBubbleAssistEvent(core.bubbleAssist, event);
+    if (nextBubbleAssist !== core.bubbleAssist) {
+      updateCore({ bubbleAssist: nextBubbleAssist });
     }
     switch (event.type) {
       case "session.ready": {
@@ -902,7 +942,10 @@ export function createConversationController(
     activeConnectionId = connectionId;
     const isCurrent = () => activeConnectionId === connectionId;
     cancelledTurnIds.clear();
-    updateCore({ connectionStatus: "connecting" });
+    updateCore({
+      connectionStatus: "connecting",
+      bubbleAssist: resetForNewConnection(core.bubbleAssist),
+    });
     socket = transport.connect({
       onOpen() {
         const openedSocket = socket;
@@ -1152,10 +1195,59 @@ export function createConversationController(
           liveUserTranscript: "",
           canReplayLastReply: false,
           phase: "idle",
+          bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
         },
         { lastTtfaMs: null, turns: [] },
       );
       connect();
+    },
+
+    requestBubbleAssist(messageId) {
+      if (core.connectionStatus !== "connected") return;
+      const message = core.messages.find((m) => m.id === messageId);
+      if (!message) return;
+      bubbleRequestCounter += 1;
+      const requestId = `assist-${bubbleRequestCounter}`;
+      const { state, request } = beginAssistRequest(core.bubbleAssist, message, requestId);
+      if (!request) return;
+      updateCore({ bubbleAssist: state });
+      socket?.send({ type: "assist.request", requestId, ...request });
+    },
+
+    toggleSavedExpression(suggestion, sourceTurnId) {
+      const removal = beginRemove(core.bubbleAssist, suggestion.english);
+      if (removal.expressionId !== null) {
+        if (!removeSavedExpression) return;
+        const { expressionId } = removal;
+        updateCore({ bubbleAssist: removal.state });
+        const settle = (outcome: { ok: true } | { ok: false }) => {
+          updateCore({
+            bubbleAssist: finishRemove(core.bubbleAssist, suggestion.english, outcome),
+          });
+        };
+        void removeSavedExpression(expressionId).then(
+          () => settle({ ok: true }),
+          () => settle({ ok: false }),
+        );
+        return;
+      }
+      bubbleRequestCounter += 1;
+      const requestId = `save-${bubbleRequestCounter}`;
+      const { state, send } = beginSave(core.bubbleAssist, suggestion.english, requestId);
+      if (!send) return;
+      if (core.connectionStatus !== "connected" || !socket) {
+        updateCore({ bubbleAssist: failSave(core.bubbleAssist, suggestion.english) });
+        return;
+      }
+      updateCore({ bubbleAssist: state });
+      socket.send({
+        type: "expression.save",
+        requestId,
+        english: suggestion.english,
+        chineseNote: suggestion.chineseNote,
+        register: suggestion.register,
+        sourceTurnId,
+      });
     },
 
     async dispose() {
@@ -1211,6 +1303,7 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     voiceId: core.voiceId,
     canReplayLastReply: core.canReplayLastReply,
     isReplayingLastReply: core.isReplayingLastReply,
+    bubbleAssist: core.bubbleAssist,
   };
 }
 

@@ -13,6 +13,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AccountController } from "../auth/createAccountController";
+import type { SavedExpressionsStore } from "../collection/savedExpressionsStore";
 import { voiceGenderOf } from "@speechcoach/protocol";
 import type { ConversationController } from "../session/createConversationController";
 import type { DisplayModeStore } from "../session/displayModeStore";
@@ -23,6 +24,7 @@ import {
   NoticeBanner,
   PlaybackActions,
 } from "../ui/conversation";
+import { useBubbleAssistExtras } from "../ui/conversation/useBubbleAssistExtras";
 import { DevTelemetryHud } from "../ui/dev";
 import { RescueSheet } from "../ui/rescue/RescueSheet";
 import { colors, sizes, spacing } from "../ui/theme";
@@ -36,6 +38,8 @@ export interface ConversationScreenProps {
   displayModeStore: DisplayModeStore;
   /** Shown only in the hidden developer panel. */
   gatewayUrl: string;
+  /** "我的收藏", opened from the settings sheet; null without an account backend. */
+  savedExpressions?: SavedExpressionsStore | null;
 }
 
 const SCREEN_TITLE = "自由對話";
@@ -50,6 +54,7 @@ export function ConversationScreen({
   account,
   displayModeStore,
   gatewayUrl,
+  savedExpressions = null,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const state = useSyncExternalStore(
@@ -63,6 +68,8 @@ export function ConversationScreen({
     displayModeStore.getState,
     displayModeStore.getState,
   );
+
+  const renderBubbleExtras = useBubbleAssistExtras(controller, state.bubbleAssist);
 
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [devPanelVisible, setDevPanelVisible] = useState(false);
@@ -128,6 +135,7 @@ export function ConversationScreen({
           onSelectTtsSpeed={controller.setTtsSpeed}
           topPadding={topBarHeight + noticeHeight}
           bottomPadding={listBottomPadding}
+          renderBubbleExtras={renderBubbleExtras}
         />
       )}
 
@@ -208,6 +216,7 @@ export function ConversationScreen({
         onClose={closeSettings}
         controller={controller}
         account={account}
+        savedExpressions={savedExpressions}
       />
     </View>
   );

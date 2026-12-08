@@ -10,6 +10,10 @@ import {
 } from "react-native-safe-area-context";
 import { createAccountController } from "./src/auth/createAccountController";
 import { createSupabaseAuthClient } from "./src/auth/supabaseAuthClient";
+import { getSupabaseClient } from "./src/auth/supabaseClient";
+import { createExpoClipPlayer } from "./src/collection/expoClipPlayer";
+import { createSavedExpressionsStore } from "./src/collection/savedExpressionsStore";
+import { createSupabaseSavedExpressionsClient } from "./src/collection/supabaseSavedExpressionsClient";
 import { createNativeStreamingRecorder } from "./src/audio/pcmAudioRecorder";
 import { createStreamingAudioPlayer } from "./src/audio/streamingAudioPlayer";
 import { ConversationScreen } from "./src/screens/ConversationScreen";
@@ -84,6 +88,22 @@ export default function App() {
     [],
   );
 
+  // "我的收藏" is read straight from Supabase under the user's own row-level security
+  const savedExpressionsClient = useMemo(() => {
+    const supabase = getSupabaseClient();
+    return supabase ? createSupabaseSavedExpressionsClient(supabase) : null;
+  }, []);
+  const savedExpressions = useMemo(
+    () =>
+      savedExpressionsClient
+        ? createSavedExpressionsStore({
+            client: savedExpressionsClient,
+            player: createExpoClipPlayer(),
+          })
+        : null,
+    [savedExpressionsClient],
+  );
+
   const controller = useMemo(
     () =>
       createConversationController({
@@ -95,6 +115,10 @@ export default function App() {
         onPreferencesChanged(preferences) {
           void account.savePreferences(preferences);
         },
+        // The gateway only adds to the collection; taking a sentence back is a direct delete
+        ...(savedExpressionsClient
+          ? { removeSavedExpression: (id: string) => savedExpressionsClient.remove(id) }
+          : {}),
         onTurnTtfaMeasured({ turnId, ttfaMs }) {
           console.info(
             JSON.stringify({
@@ -106,7 +130,7 @@ export default function App() {
           );
         },
       }),
-    [gatewayUrl, account],
+    [gatewayUrl, account, savedExpressionsClient],
   );
 
   useEffect(() => {
@@ -138,6 +162,7 @@ export default function App() {
             account={account}
             displayModeStore={displayModeStore}
             gatewayUrl={gatewayUrl}
+            savedExpressions={savedExpressions}
           />
         ) : null}
       </SafeAreaProvider>
