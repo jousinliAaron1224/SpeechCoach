@@ -4,10 +4,10 @@
 
 **Blocked by:** 02: 帳號登入、匿名試用、音訊快取與成本預留 Schema
 
-**Status:** ready-for-agent
+**Status:** in-progress (gateway, protocol and database done and verified against Supabase; remaining: mobile tap-to-expand translation / rewrite / save on bubbles, and the 我的收藏 screen)
 
 - [ ] 對話過程中不主動彈出糾錯或評分視窗；點擊 AI 氣泡可展開繁體中文翻譯，點擊使用者氣泡可展開「更道地的說法」雙軌建議（區分「正式職場」與「同事口語」兩種語氣）
-- [ ] 翻譯與雙軌改寫結果寫入 `messages` 對應快取欄位，同一氣泡重複點擊不再重新消耗 LLM Token
-- [ ] 建立 `saved_expressions` 資料表（含 RLS），支援在對話氣泡輔助卡片（及後續對話回顧）中一鍵收藏或取消收藏表達與例句
+- [x] 翻譯與雙軌改寫結果寫入 `messages` 對應快取欄位，同一氣泡重複點擊不再重新消耗 LLM Token
+- [ ] 建立 `saved_expressions` 資料表（含 RLS），支援在對話氣泡輔助卡片（及後續對話回顧）中一鍵收藏或取消收藏表達與例句（資料表與閘道已完成；剩行動端 UI 串接）
 - [ ] 新增「我的收藏」頁面，列出所有已收藏的道地句型、語氣標籤（正式職場／同事口語）與中文說明
-- [ ] 收藏句型支援一鍵播放語音並走 Storage / CDN 快取，不重複計算 TTS 費用；且無條件永久免費開放重播，確保資料不被付費牆綁架
+- [ ] 收藏句型支援一鍵播放語音並走 Storage / CDN 快取，不重複計算 TTS 費用；且無條件永久免費開放重播，確保資料不被付費牆綁架（後端語音合成與快取已完成；剩行動端播放列表 UI）
