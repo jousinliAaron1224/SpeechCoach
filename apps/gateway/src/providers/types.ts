@@ -23,6 +23,10 @@ export interface LlmStreamInput {
   systemPrompt: string;
   messages: readonly ConversationMessage[];
   signal: AbortSignal;
+  /** Asks for one JSON object (structured answers off the voice path, e.g. scenario setup). */
+  responseFormat?: "json";
+  /** Overrides the short spoken-reply limit, for longer structured answers. */
+  maxOutputTokens?: number;
 }
 
 export interface LlmProvider {
