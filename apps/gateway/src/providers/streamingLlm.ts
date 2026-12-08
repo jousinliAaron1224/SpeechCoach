@@ -1,6 +1,15 @@
 import { readUtf8Lines } from "./streamLines.js";
 import type { LlmProvider, LlmStreamInput } from "./types.js";
 
+/**
+ * Shared reply cap for every LLM provider. It is a truncation guard only: the
+ * system prompts keep spoken replies to a few short sentences (well under 200
+ * tokens), so this never cuts a normal reply. It is generous because Gemini
+ * counts any thinking tokens (thinkingLevel MINIMAL may still use a few)
+ * against maxOutputTokens, and a cut-off reply would end mid-sentence in TTS.
+ */
+export const LLM_MAX_REPLY_TOKENS = 800;
+
 export interface GeminiFlashConfig {
   apiKey: string;
   model?: string;
@@ -35,7 +44,7 @@ export function createGeminiFlashLlmProvider(
           })),
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: input.maxOutputTokens ?? 220,
+            maxOutputTokens: input.maxOutputTokens ?? LLM_MAX_REPLY_TOKENS,
             ...(input.responseFormat === "json"
               ? { responseMimeType: "application/json" }
               : {}),
@@ -78,14 +87,19 @@ export interface OpenAiLlmConfig {
   baseUrl?: string;
 }
 
+const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+
+/** Blank or missing falls back to OpenAI; a trailing slash is dropped so paths join cleanly. */
+export function resolveOpenAiBaseUrl(baseUrl: string | undefined): string {
+  const trimmed = baseUrl?.trim().replace(/\/+$/, "");
+  return trimmed ? trimmed : OPENAI_DEFAULT_BASE_URL;
+}
+
 export function createOpenAiStreamingLlmProvider(
   config: OpenAiLlmConfig,
 ): LlmProvider {
-  const {
-    apiKey,
-    model = "gpt-4o-mini",
-    baseUrl = "https://api.openai.com/v1",
-  } = config;
+  const { apiKey, model = "gpt-4o-mini" } = config;
+  const baseUrl = resolveOpenAiBaseUrl(config.baseUrl);
 
   return {
     async *streamReply(input: LlmStreamInput): AsyncIterable<string> {
@@ -99,7 +113,7 @@ export function createOpenAiStreamingLlmProvider(
           model,
           stream: true,
           temperature: 0.7,
-          max_tokens: input.maxOutputTokens ?? 220,
+          max_tokens: input.maxOutputTokens ?? LLM_MAX_REPLY_TOKENS,
           ...(input.responseFormat === "json"
             ? { response_format: { type: "json_object" } }
             : {}),

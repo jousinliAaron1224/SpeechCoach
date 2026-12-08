@@ -359,14 +359,7 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
         type: "rescue.audio.chunk",
         requestId: "aud-1",
         chunkIndex: 0,
-        pcmBase64: `${sentence}#a`,
-        sampleRateHz: 24_000,
-      },
-      {
-        type: "rescue.audio.chunk",
-        requestId: "aud-1",
-        chunkIndex: 1,
-        pcmBase64: `${sentence}#b`,
+        pcmBase64: `${sentence}#a${sentence}#b`,
         sampleRateHz: 24_000,
       },
       { type: "rescue.audio.completed", requestId: "aud-1" },
@@ -379,7 +372,7 @@ describe("Voice Turn Pipeline Seam: toggleable Chinese rescue", () => {
       turnId: "turn-1",
       suggestionIndex: 1,
     });
-    expect(h.events.filter((e) => e.type === "rescue.audio.chunk")).toHaveLength(2);
+    expect(h.events.filter((e) => e.type === "rescue.audio.chunk")).toHaveLength(1);
     expect(h.events.at(-1)).toEqual({
       type: "rescue.audio.completed",
       requestId: "aud-2",

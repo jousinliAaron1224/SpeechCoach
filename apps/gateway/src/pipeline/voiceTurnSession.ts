@@ -710,7 +710,6 @@ export function createVoiceTurnSession(
             signal: abortController.signal,
           })) {
             if (abortController.signal.aborted) return;
-            emitChunk(synthesized.length, chunk);
             synthesized.push(chunk);
           }
         } catch (err) {
@@ -721,7 +720,22 @@ export function createVoiceTurnSession(
         }
         if (abortController.signal.aborted) return;
         if (synthesized.length > 0) {
-          rescueTurn.auditionAudioCache.set(suggestionIndex, synthesized);
+          const totalBytes = synthesized.reduce(
+            (sum, c) => sum + c.pcmBytes.byteLength,
+            0,
+          );
+          const mergedPcm = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (const c of synthesized) {
+            mergedPcm.set(c.pcmBytes, offset);
+            offset += c.pcmBytes.byteLength;
+          }
+          const mergedChunk: TtsAudioChunk = {
+            pcmBytes: mergedPcm,
+            sampleRateHz: synthesized[0]!.sampleRateHz,
+          };
+          emitChunk(0, mergedChunk);
+          rescueTurn.auditionAudioCache.set(suggestionIndex, [mergedChunk]);
         }
       }
 

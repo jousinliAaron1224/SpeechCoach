@@ -26,6 +26,11 @@ const FLUSH_CHUNK_BYTES = 16_000; // ~0.5s of 16kHz 16-bit mono PCM per WebSocke
 const NATIVE_STREAM_INTERVAL_MS = 100;
 /** The fallback recorder has no audio stream; its built-in meter is read this often instead. */
 const FALLBACK_METER_INTERVAL_MS = 100;
+/**
+ * Keep capturing briefly after finger-up so the user's final syllable and the OS
+ * hardware input buffer aren't clipped off when stopping the recorder.
+ */
+const TRAILING_CAPTURE_MS = 250;
 
 /** Shown as is to the user, so every failure to start ends in one of these plain messages. */
 const MIC_UNAVAILABLE_MESSAGE = "無法啟用麥克風，請確認裝置的音訊設定後再試一次。";
@@ -47,6 +52,7 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
   let activeExpoRecorder: AudioRecorder | null = null;
   let activeOnChunk: ((pcmBase64: string) => void) | null = null;
   let fallbackMeterTimer: ReturnType<typeof setInterval> | null = null;
+  let permissionCached = false;
 
   const stopFallbackMeter = () => {
     if (fallbackMeterTimer !== null) {
@@ -59,14 +65,17 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
     sampleRateHz: TARGET_SAMPLE_RATE_HZ,
 
     async start(onChunk, onLevel) {
-      let permissionGranted: boolean;
-      try {
-        permissionGranted = (await requestRecordingPermissionsAsync()).granted;
-      } catch {
-        throw new Error(MIC_UNAVAILABLE_MESSAGE);
-      }
-      if (!permissionGranted) {
-        throw new Error("需要麥克風權限才能開始口說練習。");
+      if (!permissionCached) {
+        let permissionGranted: boolean;
+        try {
+          permissionGranted = (await requestRecordingPermissionsAsync()).granted;
+        } catch {
+          throw new Error(MIC_UNAVAILABLE_MESSAGE);
+        }
+        if (!permissionGranted) {
+          throw new Error("需要麥克風權限才能開始口說練習。");
+        }
+        permissionCached = true;
       }
 
       try {
@@ -171,14 +180,23 @@ export function createNativeStreamingRecorder(): StreamingAudioRecorder {
 
     async stop() {
       stopFallbackMeter();
-      subscription?.remove();
-      subscription = null;
+
+      if (activeNativeModule || activeExpoRecorder) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, TRAILING_CAPTURE_MS),
+        );
+      }
 
       if (activeNativeModule) {
         const mod = activeNativeModule;
         activeNativeModule = null;
+        // Stop native recording BEFORE removing the listener so the final flushed
+        // audio buffer is still delivered to onChunk.
         await mod.stopRecording().catch(() => {});
       }
+
+      subscription?.remove();
+      subscription = null;
 
       if (activeExpoRecorder) {
         const recorder = activeExpoRecorder;

@@ -9,6 +9,8 @@ import type { StreamingAudioPlayer } from "../session/createConversationControll
 // Initial jitter buffer before starting native playback.
 // Holding ~360ms (capped at 160ms wait for short utterances) prevents the first
 // 1–2 network chunks from starving the native queue right after playback starts.
+// The wait is skipped when it cannot help: once the first sentence is complete
+// (a chunk of a later sentence has arrived) or the turn's audio is complete.
 const INITIAL_BUFFER_MS = 360;
 const INITIAL_COALESCE_TIMEOUT_MS = 160;
 
@@ -25,6 +27,7 @@ const BOUNDARY_FADE_MS = 1.0;
 
 interface QueuedPcmChunk {
   turnId: string;
+  sentenceIndex?: number;
   pcmBytes: Uint8Array;
   sampleRateHz: number;
   onFirstAudioStarted: () => void;
@@ -147,6 +150,8 @@ export function createStreamingAudioPlayer(
 
   const pendingQueue: QueuedPcmChunk[] = [];
   const startedTurns = new Set<string>();
+  /** Turns whose server said no more audio will arrive. */
+  const completedTurns = new Set<string>();
   let activeSession: ActivePlaylistSession | null = null;
   let initialTimer: ReturnType<typeof setTimeout> | null = null;
   let appendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -199,6 +204,21 @@ export function createStreamingAudioPlayer(
       totalBytes += item.pcmBytes.byteLength;
     }
     return pcmDurationMs(totalBytes, sampleRateHz);
+  };
+
+  // A chunk of a later sentence means the head's sentence is fully buffered and
+  // the next one is already streaming in, so waiting longer adds delay, not safety.
+  const hasCompleteFirstSentence = (head: QueuedPcmChunk): boolean => {
+    if (head.sentenceIndex === undefined) return false;
+    for (const item of pendingQueue) {
+      if (item.turnId !== head.turnId || item.sampleRateHz !== head.sampleRateHz) {
+        break;
+      }
+      if (item.sentenceIndex !== undefined && item.sentenceIndex > head.sentenceIndex) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const estimatedRemainingMs = (session: ActivePlaylistSession): number => {
@@ -461,6 +481,7 @@ export function createStreamingAudioPlayer(
 
     // Case 3: Turn has no buffered audio left
     startedTurns.delete(session.turnId);
+    completedTurns.delete(session.turnId);
     session.latestOnDrained(session.turnId);
 
     // Case 4: A subsequent turn is already queued -> start it
@@ -526,7 +547,12 @@ export function createStreamingAudioPlayer(
     if (!head || activeSession !== null) return;
 
     const bufferedMs = pendingDurationMsFor(head.turnId, head.sampleRateHz);
-    if (initialCoalesceTimeoutMs <= 0 || bufferedMs >= initialBufferMs) {
+    if (
+      initialCoalesceTimeoutMs <= 0 ||
+      bufferedMs >= initialBufferMs ||
+      completedTurns.has(head.turnId) ||
+      hasCompleteFirstSentence(head)
+    ) {
       clearInitialTimer();
       startFromPendingQueue();
       return;
@@ -587,6 +613,7 @@ export function createStreamingAudioPlayer(
 
       pendingQueue.push({
         turnId: input.turnId,
+        sentenceIndex: input.sentenceIndex,
         pcmBytes,
         sampleRateHz: input.sampleRateHz,
         onFirstAudioStarted: input.onFirstAudioStarted,
@@ -600,12 +627,29 @@ export function createStreamingAudioPlayer(
       }
     },
 
+    markTurnAudioComplete(turnId) {
+      const session = activeSession;
+      const hasPending = pendingQueue.some((item) => item.turnId === turnId);
+      if (!hasPending && session?.turnId !== turnId) return;
+      completedTurns.add(turnId);
+      if (!hasPending) return;
+
+      // All of this turn's audio is here, so nothing is gained by waiting:
+      // hand it to the native queue now instead of after the buffer timers.
+      if (session?.turnId === turnId) {
+        flushPendingToActivePlaylist();
+      } else if (session === null && pendingQueue[0]!.turnId === turnId) {
+        startFromPendingQueue();
+      }
+    },
+
     stopAll() {
       generation += 1;
       clearInitialTimer();
       clearAppendTimer();
       pendingQueue.length = 0;
       startedTurns.clear();
+      completedTurns.clear();
       if (activeSession !== null) {
         const stale = activeSession;
         activeSession = null;

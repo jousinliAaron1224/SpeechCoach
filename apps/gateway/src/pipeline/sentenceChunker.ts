@@ -1,9 +1,12 @@
 const SENTENCE_END_PUNCTUATION = new Set([".", "!", "?", ";", "。", "！", "？", "；"]);
 const CLAUSE_PUNCTUATION = new Set([",", "，"]);
-const MIN_CLAUSE_SPLIT_LENGTH = 28;
+// Only split on commas for long opening clauses so short sentences stay intact
+// for smooth Inworld TTS-2-Flash prosody (each flush is synthesized independently).
+const MIN_CLAUSE_SPLIT_LENGTH = 60;
 
 export class SentenceChunker {
   private buffer = "";
+  private hasEmittedChunk = false;
 
   push(delta: string): string[] {
     this.buffer += delta;
@@ -35,11 +38,13 @@ export class SentenceChunker {
           this.buffer = this.buffer.slice(endIndex).trimStart();
           scanIndex = 0;
           if (extracted.length > 0) {
+            this.hasEmittedChunk = true;
             chunks.push(extracted);
           }
           continue;
         }
       } else if (
+        !this.hasEmittedChunk &&
         CLAUSE_PUNCTUATION.has(char) &&
         scanIndex + 1 >= MIN_CLAUSE_SPLIT_LENGTH &&
         nextChar !== undefined &&
@@ -49,6 +54,7 @@ export class SentenceChunker {
         this.buffer = this.buffer.slice(scanIndex + 1).trimStart();
         scanIndex = 0;
         if (extracted.length > 0) {
+          this.hasEmittedChunk = true;
           chunks.push(extracted);
         }
         continue;
@@ -63,6 +69,10 @@ export class SentenceChunker {
   flush(): string | null {
     const remaining = this.buffer.trim();
     this.buffer = "";
-    return remaining.length > 0 ? remaining : null;
+    if (remaining.length > 0) {
+      this.hasEmittedChunk = true;
+      return remaining;
+    }
+    return null;
   }
 }

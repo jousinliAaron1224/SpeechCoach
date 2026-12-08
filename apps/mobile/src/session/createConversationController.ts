@@ -142,9 +142,12 @@ export interface StreamingAudioPlayer {
     turnId: string;
     pcmBase64: string;
     sampleRateHz: number;
+    sentenceIndex?: number;
     onFirstAudioStarted: () => void;
     onDrained: (turnId: string) => void;
   }): void;
+  /** Signals that no more audio chunks will arrive for this turn, flushing any buffered first sentence immediately. */
+  markTurnAudioComplete?(turnId: string): void;
   stopAll(): void;
 }
 
@@ -863,6 +866,7 @@ export function createConversationController(
           turnId: event.turnId,
           pcmBase64: event.pcmBase64,
           sampleRateHz: event.sampleRateHz,
+          sentenceIndex: event.sentenceIndex,
           onFirstAudioStarted() {
             // Audio queued before its turn was dropped (error, lost connection) may
             // still start playing; it must not pull the stage back to "playing".
@@ -901,6 +905,7 @@ export function createConversationController(
       }
       case "turn.completed": {
         serverCompletedTurnId = event.turnId;
+        player.markTurnAudioComplete?.(event.turnId);
         if (incomingReplyAudio?.turnId === event.turnId) {
           // Only a reply that finished cleanly replaces the replayable one
           lastReplyAudio = incomingReplyAudio;
@@ -982,6 +987,7 @@ export function createConversationController(
         const audition = activeAudition;
         if (!audition || audition.requestId !== event.requestId) return;
         audition.serverCompleted = true;
+        player.markTurnAudioComplete?.(event.requestId);
         if (!audition.playbackPending) {
           clearAuditionIndicator();
         }
@@ -1228,6 +1234,7 @@ export function createConversationController(
           },
         });
       }
+      player.markTurnAudioComplete?.(replayId);
     },
 
     auditionRescueSuggestion(suggestionIndex) {

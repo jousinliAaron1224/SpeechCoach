@@ -386,4 +386,132 @@ describe("StreamingAudioPlayer (native AudioPlaylist)", () => {
     expect(harness.writtenFiles[1]!.deleted).toBe(true);
     expect(drained).not.toHaveBeenCalled();
   });
+  describe("turn boundaries (sentenceIndex / markTurnAudioComplete)", () => {
+    const makePlayer = (harness: ReturnType<typeof createFakePlaylistHarness>) =>
+      createStreamingAudioPlayer({
+        initialBufferMs: 360,
+        initialCoalesceTimeoutMs: 160,
+        appendBatchMs: 400,
+        appendLowWaterMs: 260,
+        appendCoalesceTimeoutMs: 120,
+        createPlaylist: harness.createPlaylist,
+        createTempWavFile: harness.createTempWavFile,
+        now: () => Date.now(),
+      });
+
+    it("starts at once when a short first sentence is complete, keeping sentence order", () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+      const base = { turnId: "turn-1", sampleRateHz: 24_000, onFirstAudioStarted: vi.fn(), onDrained: vi.fn() };
+
+      // "Sure!" = 200ms, below the 360ms jitter buffer: keep waiting
+      player.enqueueChunk({ ...base, sentenceIndex: 0, pcmBase64: makePcmBase64Ms(200) });
+      expect(harness.playlists).toHaveLength(0);
+
+      // First chunk of sentence 1 arrives: sentence 0 is complete, start now
+      player.enqueueChunk({ ...base, sentenceIndex: 1, pcmBase64: makePcmBase64Ms(100) });
+      expect(harness.playlists).toHaveLength(1);
+      expect(harness.playlists[0]!.played).toBe(true);
+      // Both sentences go out in arrival order as one gapless track (200ms + 100ms)
+      expect(harness.writtenFiles[0]!.bytes.byteLength).toBe(44 + 7_200 * 2);
+    });
+
+    it("keeps buffering while chunks still belong to the first sentence", () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+      const base = { turnId: "turn-1", sampleRateHz: 24_000, onFirstAudioStarted: vi.fn(), onDrained: vi.fn() };
+
+      player.enqueueChunk({ ...base, sentenceIndex: 0, pcmBase64: makePcmBase64Ms(150) });
+      player.enqueueChunk({ ...base, sentenceIndex: 0, pcmBase64: makePcmBase64Ms(150) });
+      expect(harness.playlists).toHaveLength(0);
+    });
+
+    it("flushes a short whole reply immediately when the turn's audio is complete", () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+      const drained = vi.fn();
+
+      player.enqueueChunk({
+        turnId: "turn-short",
+        sentenceIndex: 0,
+        pcmBase64: makePcmBase64Ms(180),
+        sampleRateHz: 24_000,
+        onFirstAudioStarted: vi.fn(),
+        onDrained: drained,
+      });
+      expect(harness.playlists).toHaveLength(0);
+
+      player.markTurnAudioComplete!("turn-short");
+      expect(harness.playlists).toHaveLength(1);
+      expect(harness.playlists[0]!.played).toBe(true);
+
+      harness.playlists[0]!.emitFinished();
+      expect(drained).toHaveBeenCalledWith("turn-short");
+    });
+
+    it("appends the last sentence to the playing queue at once instead of waiting for the batch timer", async () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+      const drained = vi.fn();
+      const base = { turnId: "turn-1", sampleRateHz: 24_000, onFirstAudioStarted: vi.fn(), onDrained: drained };
+
+      player.enqueueChunk({ ...base, sentenceIndex: 0, pcmBase64: makePcmBase64Ms(1_000) });
+      expect(harness.playlists[0]!.sources).toHaveLength(1);
+
+      // 150ms tail arrives while 1s is still playing: normally held for batching
+      player.enqueueChunk({ ...base, sentenceIndex: 1, pcmBase64: makePcmBase64Ms(150) });
+      expect(harness.playlists[0]!.sources).toHaveLength(1);
+
+      player.markTurnAudioComplete!("turn-1");
+      expect(harness.playlists[0]!.sources).toHaveLength(2);
+      expect(harness.playlists).toHaveLength(1);
+
+      // The pending batch timer must not append anything twice
+      await vi.advanceTimersByTimeAsync(500);
+      expect(harness.playlists[0]!.sources).toHaveLength(2);
+
+      harness.playlists[0]!.emitFinished();
+      expect(drained).toHaveBeenCalledTimes(1);
+      expect(drained).toHaveBeenCalledWith("turn-1");
+    });
+
+    it("starts a completed turn queued behind another turn without the jitter wait", () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+
+      player.enqueueChunk({
+        turnId: "turn-a",
+        pcmBase64: makePcmBase64Ms(400),
+        sampleRateHz: 24_000,
+        onFirstAudioStarted: vi.fn(),
+        onDrained: vi.fn(),
+      });
+      player.enqueueChunk({
+        turnId: "turn-b",
+        pcmBase64: makePcmBase64Ms(120),
+        sampleRateHz: 24_000,
+        onFirstAudioStarted: vi.fn(),
+        onDrained: vi.fn(),
+      });
+      player.markTurnAudioComplete!("turn-b");
+      expect(harness.playlists).toHaveLength(1);
+
+      harness.playlists[0]!.emitFinished();
+      expect(harness.playlists).toHaveLength(2);
+      expect(harness.playlists[1]!.played).toBe(true);
+    });
+
+    it("ignores completion for a turn with no audio", () => {
+      vi.useFakeTimers();
+      const harness = createFakePlaylistHarness();
+      const player = makePlayer(harness);
+      expect(() => player.markTurnAudioComplete!("nothing")).not.toThrow();
+      expect(harness.playlists).toHaveLength(0);
+    });
+  });
 });
