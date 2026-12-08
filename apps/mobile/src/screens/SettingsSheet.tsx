@@ -41,7 +41,12 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AccountController } from "../auth/createAccountController";
+import type { SavedExpressionsStore } from "../collection/savedExpressionsStore";
 import type { ConversationController } from "../session/createConversationController";
+import {
+  SAVED_EXPRESSIONS_TITLE,
+  SavedExpressionsPage,
+} from "../ui/collection/SavedExpressionsPage";
 import { formatSpeedLabel } from "../ui/conversation/conversationLogic";
 import { playHaptic } from "../ui/haptics";
 import {
@@ -63,6 +68,8 @@ export interface SettingsSheetProps {
   onClose: () => void;
   controller: ConversationController;
   account: AccountController;
+  /** The user's saved expressions; null when no account backend is configured. */
+  savedExpressions?: SavedExpressionsStore | null;
 }
 
 export function SettingsSheet({
@@ -70,6 +77,7 @@ export function SettingsSheet({
   onClose,
   controller,
   account,
+  savedExpressions = null,
 }: SettingsSheetProps) {
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -89,6 +97,12 @@ export function SettingsSheet({
     const subscription = Keyboard.addListener("keyboardDidShow", revealAccountForm);
     return () => subscription.remove();
   }, [visible, revealAccountForm]);
+
+  // "我的收藏" opens over the settings inside the same sheet; it starts closed each time
+  const [savedPageOpen, setSavedPageOpen] = useState(false);
+  useEffect(() => {
+    if (!visible) setSavedPageOpen(false);
+  }, [visible]);
 
   return (
     <SheetFrame visible={visible} onClose={onClose} topInset={insets.top}>
@@ -206,9 +220,45 @@ export function SettingsSheet({
           </View>
         </Pressable>
 
+        {savedExpressions ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={SAVED_EXPRESSIONS_TITLE}
+            onPress={() => {
+              playHaptic("selectionChanged");
+              setSavedPageOpen(true);
+            }}
+            style={({ pressed }) => [styles.card, styles.switchRow, pressed && styles.pressed]}
+          >
+            <Ionicons
+              name="bookmark-outline"
+              size={SECTION_ICON_SIZE}
+              color={colors.accentWarmGold}
+            />
+            <Text style={[styles.rowTitle, styles.navRowTitle]}>
+              {SAVED_EXPRESSIONS_TITLE}
+            </Text>
+            <Ionicons
+              name="chevron-forward"
+              size={SECTION_ICON_SIZE}
+              color={colors.inkSecondary}
+            />
+          </Pressable>
+        ) : null}
+
         <SectionHeading icon="person-circle-outline" title="帳號" />
         <AccountSection account={account} onFieldFocus={revealAccountForm} />
       </ScrollView>
+
+      {savedPageOpen && savedExpressions ? (
+        <SavedExpressionsPage
+          store={savedExpressions}
+          onBack={() => setSavedPageOpen(false)}
+          onClose={onClose}
+          insets={insets}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
     </SheetFrame>
   );
 }
@@ -722,6 +772,9 @@ const styles = StyleSheet.create({
   rowTitle: {
     ...typography.chineseBody,
     color: colors.inkPrimary,
+  },
+  navRowTitle: {
+    flex: 1,
   },
   accountCard: {
     padding: spacing.lg,

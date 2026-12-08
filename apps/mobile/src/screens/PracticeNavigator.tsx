@@ -9,6 +9,7 @@ import type { AccountController } from "../auth/createAccountController";
 import type { ScenarioFlowController } from "../scenario/createScenarioFlowController";
 import type { ConversationController } from "../session/createConversationController";
 import type { DisplayModeStore } from "../session/displayModeStore";
+import type { SavedExpressionsStore } from "../collection/savedExpressionsStore";
 import { CharacterListScreen } from "./CharacterListScreen";
 import { CharacterSetupScreen } from "./CharacterSetupScreen";
 import { ConversationScreen } from "./ConversationScreen";
@@ -22,6 +23,8 @@ export interface PracticeNavigatorProps {
   account: AccountController;
   displayModeStore: DisplayModeStore;
   gatewayUrl: string;
+  /** "我的收藏"; null without an account backend. */
+  savedExpressions?: SavedExpressionsStore | null;
 }
 
 export function PracticeNavigator({
@@ -30,6 +33,7 @@ export function PracticeNavigator({
   account,
   displayModeStore,
   gatewayUrl,
+  savedExpressions = null,
 }: PracticeNavigatorProps) {
   const state = useSyncExternalStore(flow.subscribe, flow.getState, flow.getState);
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -54,6 +58,7 @@ export function PracticeNavigator({
             title={state.conversation.title}
             onExit={flow.backToCharacters}
             characterVoiceId={state.conversation.voiceId}
+            savedExpressions={savedExpressions}
           />
         );
       }
@@ -81,6 +86,7 @@ export function PracticeNavigator({
         onClose={() => setSettingsVisible(false)}
         controller={controller}
         account={account}
+        savedExpressions={savedExpressions}
       />
     </>
   );

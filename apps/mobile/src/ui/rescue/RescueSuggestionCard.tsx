@@ -70,7 +70,7 @@ export function RescueSuggestionCard({
  * Tone label. Both tones are good choices, so the two chips carry the same weight and
  * differ only in hue and icon: sage for formal, warm gold for casual.
  */
-function RegisterChip({ register }: { register: ExpressionRegister }) {
+export function RegisterChip({ register }: { register: ExpressionRegister }) {
   const isFormal = register === "formal";
   return (
     <View style={[styles.chip, isFormal ? styles.chipFormal : styles.chipCasual]}>
