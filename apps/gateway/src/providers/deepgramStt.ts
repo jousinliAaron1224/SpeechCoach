@@ -5,6 +5,7 @@ export interface DeepgramSttConfig {
   apiKey: string;
   endpointUrl?: string;
   finalizeTimeoutMs?: number;
+  keepAliveIntervalMs?: number;
 }
 
 interface DeepgramTranscriptMessage {
@@ -24,7 +25,8 @@ export function createDeepgramNova3SttProvider(
   const {
     apiKey,
     endpointUrl = "wss://api.deepgram.com/v1/listen",
-    finalizeTimeoutMs = 450,
+    finalizeTimeoutMs = 3_000,
+    keepAliveIntervalMs = 5_000,
   } = config;
 
   return {
@@ -32,6 +34,8 @@ export function createDeepgramNova3SttProvider(
       const url = new URL(endpointUrl);
       url.searchParams.set("model", "nova-3");
       url.searchParams.set("language", "multi");
+      url.searchParams.append("language_hint", "en");
+      url.searchParams.append("language_hint", "zh");
       url.searchParams.set("smart_format", "true");
       url.searchParams.set("interim_results", "true");
       url.searchParams.set("encoding", "linear16");
@@ -50,6 +54,8 @@ export function createDeepgramNova3SttProvider(
       let closed = false;
       let finalizeRequested = false;
       let finalizeSent = false;
+      let lastAudioSentAt = 0;
+      let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
       let streamError: Error | null = null;
       let settleFinalize:
         | {
@@ -57,6 +63,29 @@ export function createDeepgramNova3SttProvider(
             reject: (error: Error) => void;
           }
         | null = null;
+
+      const stopKeepAlive = () => {
+        if (keepAliveTimer !== null) {
+          clearInterval(keepAliveTimer);
+          keepAliveTimer = null;
+        }
+      };
+
+      const startKeepAlive = () => {
+        stopKeepAlive();
+        if (keepAliveIntervalMs <= 0) return;
+        // Deepgram closes idle WebSockets after ~10s without audio; Expo Go buffers
+        // audio until button release, so KeepAlive keeps long turns alive indefinitely.
+        keepAliveTimer = setInterval(() => {
+          if (closed || finalizeRequested || ws.readyState !== WebSocket.OPEN) {
+            stopKeepAlive();
+            return;
+          }
+          if (Date.now() - lastAudioSentAt >= keepAliveIntervalMs - 500) {
+            ws.send(JSON.stringify({ type: "KeepAlive" }));
+          }
+        }, keepAliveIntervalMs);
+      };
 
       const buildTranscript = () =>
         [...finalSegments, latestInterim]
@@ -69,11 +98,13 @@ export function createDeepgramNova3SttProvider(
         if (!finalizeRequested || finalizeSent || ws.readyState !== WebSocket.OPEN) {
           return;
         }
+        stopKeepAlive();
         finalizeSent = true;
         ws.send(JSON.stringify({ type: "Finalize" }));
       };
 
       const finishFinalize = (error?: Error) => {
+        stopKeepAlive();
         if (!settleFinalize) return;
         const pending = settleFinalize;
         settleFinalize = null;
@@ -88,7 +119,11 @@ export function createDeepgramNova3SttProvider(
       ws.on("open", () => {
         while (pendingChunks.length > 0 && ws.readyState === WebSocket.OPEN) {
           const chunk = pendingChunks.shift()!;
+          lastAudioSentAt = Date.now();
           ws.send(chunk);
+        }
+        if (!finalizeRequested) {
+          startKeepAlive();
         }
         sendFinalizeControlIfReady();
       });
@@ -128,10 +163,12 @@ export function createDeepgramNova3SttProvider(
 
       ws.on("close", () => {
         closed = true;
+        stopKeepAlive();
         finishFinalize(streamError ?? undefined);
       });
 
       ws.on("error", (err) => {
+        stopKeepAlive();
         const normalized = err instanceof Error ? err : new Error(String(err));
         streamError = normalized;
         if (settleFinalize) {
@@ -145,6 +182,7 @@ export function createDeepgramNova3SttProvider(
         sendAudio(pcmChunk: Uint8Array) {
           if (closed || finalizeRequested || pcmChunk.byteLength === 0) return;
           if (ws.readyState === WebSocket.OPEN) {
+            lastAudioSentAt = Date.now();
             ws.send(pcmChunk);
           } else if (ws.readyState === WebSocket.CONNECTING) {
             pendingChunks.push(pcmChunk);
@@ -152,6 +190,7 @@ export function createDeepgramNova3SttProvider(
         },
 
         finalize(): Promise<string> {
+          stopKeepAlive();
           if (streamError && buildTranscript().length === 0) {
             return Promise.reject(streamError);
           }
@@ -183,6 +222,7 @@ export function createDeepgramNova3SttProvider(
         },
 
         close() {
+          stopKeepAlive();
           if (closed) return;
           closed = true;
           pendingChunks.length = 0;

@@ -96,7 +96,7 @@ export function createOpenAiStreamingLlmProvider(
           model,
           stream: true,
           temperature: 0.7,
-          max_tokens: 220,
+          max_tokens: 800,
           messages: [
             { role: "system", content: input.systemPrompt },
             ...input.messages.map((m) => ({
