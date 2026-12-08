@@ -56,7 +56,7 @@ export function createProvidersFromEnv(
     llm = createOpenAiStreamingLlmProvider({
       apiKey: openaiKey,
       model: env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
-      baseUrl: env.OPENAI_BASE_URL?.trim(),
+      baseUrl: env.OPENAI_BASE_URL,
     });
   } else {
     llm = createGeminiFlashLlmProvider({

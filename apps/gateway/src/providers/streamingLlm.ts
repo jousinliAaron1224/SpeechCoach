@@ -75,14 +75,21 @@ export interface OpenAiLlmConfig {
   baseUrl?: string;
 }
 
+const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+/** Truncation guard only: replies are kept short by the system prompt, not by this cap. */
+export const OPENAI_MAX_REPLY_TOKENS = 800;
+
+/** Blank or missing falls back to OpenAI; a trailing slash is dropped so paths join cleanly. */
+export function resolveOpenAiBaseUrl(baseUrl: string | undefined): string {
+  const trimmed = baseUrl?.trim().replace(/\/+$/, "");
+  return trimmed ? trimmed : OPENAI_DEFAULT_BASE_URL;
+}
+
 export function createOpenAiStreamingLlmProvider(
   config: OpenAiLlmConfig,
 ): LlmProvider {
-  const {
-    apiKey,
-    model = "gpt-4o-mini",
-    baseUrl = "https://api.openai.com/v1",
-  } = config;
+  const { apiKey, model = "gpt-4o-mini" } = config;
+  const baseUrl = resolveOpenAiBaseUrl(config.baseUrl);
 
   return {
     async *streamReply(input: LlmStreamInput): AsyncIterable<string> {
@@ -96,7 +103,7 @@ export function createOpenAiStreamingLlmProvider(
           model,
           stream: true,
           temperature: 0.7,
-          max_tokens: 800,
+          max_tokens: OPENAI_MAX_REPLY_TOKENS,
           messages: [
             { role: "system", content: input.systemPrompt },
             ...input.messages.map((m) => ({
