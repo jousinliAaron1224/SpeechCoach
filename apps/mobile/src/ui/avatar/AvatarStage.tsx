@@ -56,8 +56,13 @@ export interface AvatarStageProps {
   bottomPadding: number;
 }
 
+/** Hair colour by voice: blonde for the female voices, brown for the male ones. */
+const HAIR_COLORS: Record<VoiceGender, string> = {
+  female: colors.avatarHairBlonde,
+  male: colors.avatarHairBrown,
+};
+
 const PALETTE = {
-  hair: colors.avatarHair,
   skin: colors.avatarSkin,
   skinShade: colors.avatarSkinShade,
   shirt: colors.avatarShirt,
@@ -188,6 +193,7 @@ export const AvatarStage = memo(function AvatarStage({
   });
 
   const hair = HAIR[gender];
+  const hairColor = HAIR_COLORS[gender];
   const layerSize = { width, height };
 
   return (
@@ -210,7 +216,7 @@ export const AvatarStage = memo(function AvatarStage({
         <Animated.View style={[styles.disc, haloFrame, haloStyle]} />
 
         <Svg style={StyleSheet.absoluteFill} width={width} height={height} viewBox={VIEWBOX}>
-          {hair.back ? <Path d={hair.back} fill={PALETTE.hair} /> : null}
+          {hair.back ? <Path d={hair.back} fill={hairColor} /> : null}
           <Rect
             x={NECK.x}
             y={NECK.y}
@@ -228,7 +234,7 @@ export const AvatarStage = memo(function AvatarStage({
             fill={PALETTE.skinShade}
           />
           <Ellipse cx={HEAD.cx} cy={HEAD.cy} rx={HEAD.rx} ry={HEAD.ry} fill={PALETTE.skin} />
-          <Path d={hair.front} fill={PALETTE.hair} />
+          <Path d={hair.front} fill={hairColor} />
         </Svg>
       </View>
     </View>
