@@ -1,6 +1,15 @@
 import { readUtf8Lines } from "./streamLines.js";
 import type { LlmProvider, LlmStreamInput } from "./types.js";
 
+/**
+ * Shared reply cap for every LLM provider. It is a truncation guard only: the
+ * system prompts keep spoken replies to a few short sentences (well under 200
+ * tokens), so this never cuts a normal reply. It is generous because Gemini
+ * counts any thinking tokens (thinkingLevel MINIMAL may still use a few)
+ * against maxOutputTokens, and a cut-off reply would end mid-sentence in TTS.
+ */
+export const LLM_MAX_REPLY_TOKENS = 800;
+
 export interface GeminiFlashConfig {
   apiKey: string;
   model?: string;
@@ -35,7 +44,7 @@ export function createGeminiFlashLlmProvider(
           })),
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 220,
+            maxOutputTokens: LLM_MAX_REPLY_TOKENS,
             thinkingConfig: model.startsWith("gemini-3")
               ? { thinkingLevel: "MINIMAL" }
               : { thinkingBudget: 0 },
@@ -76,8 +85,6 @@ export interface OpenAiLlmConfig {
 }
 
 const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
-/** Truncation guard only: replies are kept short by the system prompt, not by this cap. */
-export const OPENAI_MAX_REPLY_TOKENS = 800;
 
 /** Blank or missing falls back to OpenAI; a trailing slash is dropped so paths join cleanly. */
 export function resolveOpenAiBaseUrl(baseUrl: string | undefined): string {
@@ -103,7 +110,7 @@ export function createOpenAiStreamingLlmProvider(
           model,
           stream: true,
           temperature: 0.7,
-          max_tokens: OPENAI_MAX_REPLY_TOKENS,
+          max_tokens: LLM_MAX_REPLY_TOKENS,
           messages: [
             { role: "system", content: input.systemPrompt },
             ...input.messages.map((m) => ({
