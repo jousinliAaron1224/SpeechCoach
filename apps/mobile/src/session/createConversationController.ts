@@ -5,6 +5,8 @@ import {
 import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
+  PersonaClientMessage,
+  PersonaGatewayEvent,
   RecordingGestureMode,
   RescueSuggestion,
   ServerTurnMetrics,
@@ -190,6 +192,18 @@ export interface ConversationController {
   replayLastReply(): void;
   /** Clears the conversation on screen and reconnects, e.g. after switching accounts. */
   startFreshConversation(): void;
+  /**
+   * Sends a character or scenario request on the live session. Returns false when there
+   * is no live session to carry it, so the caller can wait for one.
+   */
+  sendPersonaMessage(message: PersonaClientMessage): boolean;
+  /** Character and scenario answers from the gateway, after the controller has seen them. */
+  subscribePersonaEvents(listener: (event: PersonaGatewayEvent) => void): () => void;
+  /**
+   * Leaves the current character conversation: whatever is being recorded or played stops,
+   * replies still on their way are ignored, and the screen is cleared. Stays connected.
+   */
+  endConversation(): void;
   dispose(): Promise<void>;
 }
 
@@ -197,6 +211,20 @@ export interface ConversationController {
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 const DEV_TELEMETRY_TURN_LIMIT = 20;
+
+const PERSONA_EVENT_TYPES: ReadonlySet<string> = new Set<PersonaGatewayEvent["type"]>([
+  "scenario.brief",
+  "scenario.failed",
+  "scenario.started",
+  "character.drafted",
+  "character.saved",
+  "character.listed",
+  "character.failed",
+]);
+
+function isPersonaEvent(event: GatewayToClientEvent): event is PersonaGatewayEvent {
+  return PERSONA_EVENT_TYPES.has(event.type);
+}
 
 /**
  * Errors with which the gateway ends the session on purpose. Reconnecting automatically
@@ -316,6 +344,7 @@ export function createConversationController(
   };
   const listeners = new Set<() => void>();
   const micLevelListeners = new Set<(level: number) => void>();
+  const personaListeners = new Set<(event: PersonaGatewayEvent) => void>();
 
   /**
    * The only place state changes. Both snapshots keep their object identity unless
@@ -673,7 +702,60 @@ export function createConversationController(
     settleAfterConnectionLoss({ message, canRetry: true }, true);
   };
 
+  /**
+   * Takes everything of the current conversation off the screen and out of the speaker.
+   * Turns still in flight are marked as thrown away, so their late events are ignored.
+   */
+  const clearConversation = (patch: Partial<InternalCoreState> = {}) => {
+    stopReplay();
+    stopAudition();
+    if (core.phase === "recording" && activeTurnId !== null) {
+      socket?.send({ type: "turn.cancel", turnId: activeTurnId });
+    }
+    for (const turnId of [activeTurnId, playbackActiveTurnId]) {
+      if (turnId !== null) cancelledTurnIds.add(turnId);
+    }
+    abandonRecordingInProgress();
+    player.stopAll();
+    incomingReplyAudio = null;
+    lastReplyAudio = null;
+    activeTurnId = null;
+    playbackActiveTurnId = null;
+    serverCompletedTurnId = null;
+    mutedReplyTurnId = null;
+    speechStoppedAtMs = null;
+    commit(
+      {
+        messages: [],
+        rescue: null,
+        liveUserTranscript: "",
+        canReplayLastReply: false,
+        isReplayingLastReply: false,
+        bannerMessage: null,
+        phase: "idle",
+        ...patch,
+      },
+      { lastTtfaMs: null, turns: [] },
+    );
+  };
+
+  const handlePersonaEvent = (event: PersonaGatewayEvent) => {
+    if (event.type === "scenario.started") {
+      // A new conversation: the character speaks first, as an AI-only turn with no
+      // user bubble. Until its first words arrive the screen shows it thinking.
+      clearConversation({ phase: "processing" });
+      activeTurnId = event.openingTurnId;
+    }
+    for (const listener of personaListeners) {
+      listener(event);
+    }
+  };
+
   const handleGatewayEvent = (event: GatewayToClientEvent) => {
+    if (isPersonaEvent(event)) {
+      handlePersonaEvent(event);
+      return;
+    }
     if (
       "turnId" in event &&
       typeof event.turnId === "string" &&
@@ -699,6 +781,8 @@ export function createConversationController(
       }
       case "transcript.final": {
         updateCore({ liveUserTranscript: "" });
+        // Nothing was said (an opening line has no user side): no empty bubble
+        if (event.text.trim().length === 0) break;
         upsertMessage({
           id: `${event.turnId}:user`,
           turnId: event.turnId,
@@ -1136,26 +1220,26 @@ export function createConversationController(
     },
 
     startFreshConversation() {
-      stopReplay();
-      stopAudition();
       // Nothing of the previous account may keep being recorded or played
-      abandonRecordingInProgress();
-      player.stopAll();
-      incomingReplyAudio = null;
-      lastReplyAudio = null;
-      activeTurnId = null;
-      playbackActiveTurnId = null;
-      commit(
-        {
-          messages: [],
-          rescue: null,
-          liveUserTranscript: "",
-          canReplayLastReply: false,
-          phase: "idle",
-        },
-        { lastTtfaMs: null, turns: [] },
-      );
+      clearConversation();
       connect();
+    },
+
+    sendPersonaMessage(message) {
+      if (core.connectionStatus !== "connected" || !socket) return false;
+      socket.send(message);
+      return true;
+    },
+
+    subscribePersonaEvents(listener) {
+      personaListeners.add(listener);
+      return () => {
+        personaListeners.delete(listener);
+      };
+    },
+
+    endConversation() {
+      clearConversation();
     },
 
     async dispose() {
