@@ -1,11 +1,14 @@
-import { encodePcm16MonoWav } from "@speechcoach/protocol";
-import type {
-  AuthVerifier,
-  GatewayPersistence,
-  SavedExpressionRef,
-  SavedExpressionStore,
-  SessionStore,
-  SessionTelemetry,
+import { encodePcm16MonoWav, type SavedCustomCharacter } from "@speechcoach/protocol";
+import { parseCustomCharacterFields } from "../scenarios/customCharacter.js";
+import {
+  CustomCharacterNotFoundError,
+  type AuthVerifier,
+  type GatewayPersistence,
+  type SavedExpressionRef,
+  type SavedExpressionStore,
+  type ScenarioStore,
+  type SessionStore,
+  type SessionTelemetry,
 } from "./types.js";
 
 export const TTS_AUDIO_BUCKET = "tts-audio";
@@ -108,7 +111,7 @@ export function createSupabasePersistence(
   };
 
   const store: SessionStore = {
-    async startSession({ userId, chineseRescueEnabled }) {
+    async startSession({ userId, chineseRescueEnabled, scenario }) {
       const response = await expectOk(
         await fetchImpl(`${baseUrl}/rest/v1/rpc/start_practice_session`, {
           method: "POST",
@@ -116,6 +119,18 @@ export function createSupabasePersistence(
           body: JSON.stringify({
             p_user_id: userId,
             p_chinese_rescue_enabled: chineseRescueEnabled,
+            p_scenario: scenario
+              ? {
+                  persona_id: scenario.personaId,
+                  training_mode: scenario.trainingMode,
+                  difficulty: scenario.difficulty,
+                  target_band: scenario.targetBand,
+                  accent: scenario.accent,
+                  scenario_key: scenario.scenarioKey,
+                  custom_character_id: scenario.customCharacterId,
+                  scenario_brief: scenario.scenarioBrief,
+                }
+              : null,
           }),
         }),
         "session start",
@@ -143,15 +158,17 @@ export function createSupabasePersistence(
         turn_id: turn.turnId,
         is_rescue_turn: turn.isRescueTurn,
       };
-      const rows: Array<Record<string, unknown>> = [
-        {
+      const rows: Array<Record<string, unknown>> = [];
+      // The character's opening line has no user message to store
+      if (turn.userText.length > 0 || turn.isRescueTurn) {
+        rows.push({
           ...baseRow,
           role: "user",
           content: turn.userText,
           audio_path: null,
           audio_sample_rate_hz: null,
-        },
-      ];
+        });
+      }
       if (turn.assistantText !== null) {
         rows.push({
           ...baseRow,
@@ -305,8 +322,123 @@ export function createSupabasePersistence(
     },
   };
 
-  return { auth, store, expressions };
+  const customCharacterOf = (row: unknown): SavedCustomCharacter | null => {
+    const { id, definition } = (row ?? {}) as { id?: unknown; definition?: unknown };
+    if (typeof id !== "string" || id.length === 0) return null;
+    const fields = parseCustomCharacterFields(definition);
+    return fields ? { characterId: id, fields } : null;
+  };
+
+  const customCharacterRows = (rows: unknown): SavedCustomCharacter[] =>
+    Array.isArray(rows)
+      ? rows.map(customCharacterOf).filter((c): c is SavedCustomCharacter => c !== null)
+      : [];
+
+  /** Columns of a custom character row in `scenarios`. */
+  const customCharacterColumns = (fields: SavedCustomCharacter["fields"]) => ({
+    persona_id: "custom",
+    is_custom: true,
+    title: fields.role,
+    mode: "solo",
+    participants: [
+      {
+        role: fields.role,
+        relationship: fields.relationship,
+        traits: fields.traits,
+        speaking_style: fields.speakingStyle,
+      },
+    ],
+    learner_goal: fields.scenario.length > 0 ? fields.scenario : null,
+    difficulty: fields.difficulty,
+    accent: fields.accent,
+    definition: fields,
+  });
+
+  const scenarios: ScenarioStore = {
+    async listRecentLifeCharacterIds(userId, limit) {
+      const response = await expectOk(
+        await fetchImpl(
+          `${baseUrl}/rest/v1/sessions` +
+            `?user_id=eq.${encodeURIComponent(userId)}` +
+            "&persona_id=eq.daily_life&scenario_key=not.is.null" +
+            `&select=scenario_key&order=started_at.desc&limit=${limit}`,
+          { headers: serviceHeaders },
+        ),
+        "recent daily-life lookup",
+      );
+      const rows = (await response.json()) as unknown;
+      return Array.isArray(rows)
+        ? rows
+            .map((row) => (row as { scenario_key?: unknown }).scenario_key)
+            .filter((key): key is string => typeof key === "string")
+        : [];
+    },
+
+    async listCustomCharacters(userId) {
+      const response = await expectOk(
+        await fetchImpl(
+          `${baseUrl}/rest/v1/scenarios` +
+            `?owner_id=eq.${encodeURIComponent(userId)}&is_custom=is.true` +
+            "&select=id,definition&order=updated_at.desc",
+          { headers: serviceHeaders },
+        ),
+        "custom character list",
+      );
+      return customCharacterRows(await response.json());
+    },
+
+    async getCustomCharacter(userId, characterId) {
+      if (!UUID.test(characterId)) return null;
+      const response = await expectOk(
+        await fetchImpl(
+          `${baseUrl}/rest/v1/scenarios` +
+            `?id=eq.${encodeURIComponent(characterId)}` +
+            `&owner_id=eq.${encodeURIComponent(userId)}&is_custom=is.true` +
+            "&select=id,definition&limit=1",
+          { headers: serviceHeaders },
+        ),
+        "custom character lookup",
+      );
+      return customCharacterRows(await response.json())[0] ?? null;
+    },
+
+    async saveCustomCharacter({ userId, fields, characterId }) {
+      const headers = {
+        ...serviceHeaders,
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      };
+      let response: Response;
+      if (characterId !== undefined) {
+        if (!UUID.test(characterId)) throw new CustomCharacterNotFoundError();
+        response = await fetchImpl(
+          `${baseUrl}/rest/v1/scenarios` +
+            `?id=eq.${encodeURIComponent(characterId)}` +
+            `&owner_id=eq.${encodeURIComponent(userId)}&is_custom=is.true` +
+            "&select=id,definition",
+          { method: "PATCH", headers, body: JSON.stringify(customCharacterColumns(fields)) },
+        );
+      } else {
+        response = await fetchImpl(`${baseUrl}/rest/v1/scenarios?select=id,definition`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...customCharacterColumns(fields), owner_id: userId }),
+        });
+      }
+      await expectOk(response, "custom character save");
+      const saved = customCharacterRows(await response.json())[0];
+      if (!saved) {
+        if (characterId !== undefined) throw new CustomCharacterNotFoundError();
+        throw new Error("Supabase custom character save returned no row");
+      }
+      return saved;
+    },
+  };
+
+  return { auth, store, expressions, scenarios };
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function createPersistenceFromEnv(
   env: NodeJS.ProcessEnv = process.env,

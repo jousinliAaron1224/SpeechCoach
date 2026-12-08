@@ -2,6 +2,7 @@ import type { GatewayToClientEvent } from "@speechcoach/protocol";
 import type {
   AuthenticatedUser,
   MessageAssistCache,
+  SessionScenarioRecord,
   SessionStore,
   SessionTelemetry,
 } from "./types.js";
@@ -22,6 +23,8 @@ export interface CreateSessionRecorderOptions {
   store: SessionStore;
   user: AuthenticatedUser;
   isChineseRescueEnabled: () => boolean;
+  /** The character conversation this session records, when it started from one. */
+  scenario?: SessionScenarioRecord;
   now?: () => number;
   onError?: (error: unknown) => void;
 }
@@ -34,7 +37,14 @@ export interface CreateSessionRecorderOptions {
 export function createSessionRecorder(
   options: CreateSessionRecorderOptions,
 ): SessionRecorder {
-  const { store, user, isChineseRescueEnabled, now = () => Date.now(), onError } = options;
+  const {
+    store,
+    user,
+    isChineseRescueEnabled,
+    scenario,
+    now = () => Date.now(),
+    onError,
+  } = options;
 
   let sessionIdPromise: Promise<string> | null = null;
   /** When the user's first utterance of this session was transcribed. */
@@ -58,6 +68,7 @@ export function createSessionRecorder(
       sessionIdPromise = store.startSession({
         userId: user.userId,
         chineseRescueEnabled: isChineseRescueEnabled(),
+        ...(scenario ? { scenario } : {}),
       });
       // A failed start is retried by the next turn
       sessionIdPromise.catch(() => {
@@ -139,7 +150,10 @@ export function createSessionRecorder(
         case "turn.completed": {
           const assistantAudio = takeAudio(event.turnId);
           forgetTurn(event.turnId);
-          turnCount += 1;
+          // The character's opening line (no user text) is not one of the user's turns
+          const isOpeningLine = event.userText.length === 0;
+          if (!isOpeningLine) turnCount += 1;
+          if (isOpeningLine) sessionStartedAt ??= now();
           estimatedTtsChars += event.assistantText.length;
           const sessionId = ensureSession();
           const snapshot = telemetry();
