@@ -18,6 +18,8 @@ function createFakeMobileHarness() {
   let onMicLevel: ((level: number) => void) | null = null;
   let onPlaybackDrained: ((turnId: string) => void) | null = null;
   const playedChunks: Array<{ turnId: string; pcmBase64: string }> = [];
+  const enqueuedSentenceIndexes: Array<number | undefined> = [];
+  const completedAudioTurns: string[] = [];
   const telemetryLogs: Array<{ turnId: string; ttfaMs: number }> = [];
   const hapticCues: HapticCue[] = [];
   const timers: Array<{
@@ -34,6 +36,8 @@ function createFakeMobileHarness() {
     },
     sentMessages,
     playedChunks,
+    enqueuedSentenceIndexes,
+    completedAudioTurns,
     telemetryLogs,
     hapticCues,
     timers,
@@ -132,14 +136,19 @@ function createFakeMobileHarness() {
         turnId: string;
         pcmBase64: string;
         sampleRateHz: number;
+        sentenceIndex?: number;
         onFirstAudioStarted: () => void;
         onDrained: (turnId: string) => void;
       }) {
+        enqueuedSentenceIndexes.push(input.sentenceIndex);
         onPlaybackDrained = input.onDrained;
         if (playedChunks.filter((c) => c.turnId === input.turnId).length === 0) {
           input.onFirstAudioStarted();
         }
         playedChunks.push({ turnId: input.turnId, pcmBase64: input.pcmBase64 });
+      },
+      markTurnAudioComplete(turnId: string) {
+        completedAudioTurns.push(turnId);
       },
       stopAll() {
         playedChunks.length = 0;
@@ -259,6 +268,9 @@ describe("Mobile Conversation Flow Seam", () => {
     });
 
     expect(controller.getState().micLabel).toBe("回應中…");
+    // The player learns sentence boundaries and that no more audio is coming
+    expect(harness.enqueuedSentenceIndexes).toEqual([0]);
+    expect(harness.completedAudioTurns).toEqual([turnId]);
     harness.finishAudioPlayback(turnId);
     expect(controller.getState().micLabel).toBe("");
 
