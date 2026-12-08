@@ -36,9 +36,13 @@ export interface ConversationScreenProps {
   displayModeStore: DisplayModeStore;
   /** Shown only in the hidden developer panel. */
   gatewayUrl: string;
+  /** The character's name, shown in the top bar. */
+  title: string;
+  /** Ends this conversation and goes back to the character list. */
+  onExit: () => void;
+  /** The voice the character speaks with; picks the voice-only figure. */
+  characterVoiceId?: string | null;
 }
-
-const SCREEN_TITLE = "自由對話";
 
 // First-frame guesses, replaced as soon as the bar and the dock report their real
 // heights; they only keep the first paint from starting underneath them.
@@ -50,6 +54,9 @@ export function ConversationScreen({
   account,
   displayModeStore,
   gatewayUrl,
+  title,
+  onExit,
+  characterVoiceId,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const state = useSyncExternalStore(
@@ -111,7 +118,7 @@ export function ConversationScreen({
 
       {displayMode === "voiceOnly" ? (
         <AvatarStage
-          gender={voiceGenderOf(state.voiceId)}
+          gender={voiceGenderOf(characterVoiceId ?? state.voiceId)}
           phase={state.phase}
           topPadding={topBarHeight + noticeHeight}
           bottomPadding={dockHeight + sizes.minTouchTarget}
@@ -145,7 +152,8 @@ export function ConversationScreen({
       ) : null}
 
       <ConversationTopBar
-        title={SCREEN_TITLE}
+        title={title}
+        onBack={onExit}
         topInset={insets.top}
         chineseRescueEnabled={state.chineseRescueEnabled}
         onToggleChineseRescue={controller.setChineseRescueEnabled}
