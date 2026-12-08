@@ -9,7 +9,9 @@ const region =
   process.env.FLY_REGION ?? process.env.GATEWAY_REGION ?? "ap-northeast-1";
 
 async function main() {
-  const { providerMode, providers, voiceId } = createProvidersFromEnv(process.env);
+  const { providerMode, providers, voiceId, sttProvider } = createProvidersFromEnv(
+    process.env,
+  );
   const persistence = createPersistenceFromEnv(process.env);
   if (
     providerMode === "live" &&
@@ -41,6 +43,7 @@ async function main() {
       wsUrl: `ws://${host === "0.0.0.0" ? "localhost" : host}:${server.port}/ws`,
       region,
       providerMode,
+      sttProvider,
       persistence: persistence ? "supabase" : "off",
     }),
   );

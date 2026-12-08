@@ -1,11 +1,25 @@
 import WebSocket from "ws";
 import type { SttProvider, SttStreamOptions } from "./types.js";
 
+export interface DeepgramWebSocketLike {
+  readonly readyState: number;
+  send(data: string | Uint8Array): void;
+  on(event: "open", listener: () => void): unknown;
+  on(event: "message", listener: (data: WebSocket.RawData) => void): unknown;
+  on(event: "close", listener: () => void): unknown;
+  on(event: "error", listener: (err: Error) => void): unknown;
+  terminate(): void;
+}
+
 export interface DeepgramSttConfig {
   apiKey: string;
   endpointUrl?: string;
   finalizeTimeoutMs?: number;
   keepAliveIntervalMs?: number;
+  createWebSocket?: (
+    url: string,
+    headers: Record<string, string>,
+  ) => DeepgramWebSocketLike;
 }
 
 interface DeepgramTranscriptMessage {
@@ -25,8 +39,9 @@ export function createDeepgramNova3SttProvider(
   const {
     apiKey,
     endpointUrl = "wss://api.deepgram.com/v1/listen",
-    finalizeTimeoutMs = 3_000,
+    finalizeTimeoutMs = 6_000,
     keepAliveIntervalMs = 5_000,
+    createWebSocket = (url, headers) => new WebSocket(url, { headers }),
   } = config;
 
   return {
@@ -42,10 +57,8 @@ export function createDeepgramNova3SttProvider(
       url.searchParams.set("sample_rate", String(options.sampleRateHz));
       url.searchParams.set("channels", "1");
 
-      const ws = new WebSocket(url.toString(), {
-        headers: {
-          Authorization: `Token ${apiKey}`,
-        },
+      const ws: DeepgramWebSocketLike = createWebSocket(url.toString(), {
+        Authorization: `Token ${apiKey}`,
       });
 
       const pendingChunks: Uint8Array[] = [];
@@ -100,7 +113,10 @@ export function createDeepgramNova3SttProvider(
         }
         stopKeepAlive();
         finalizeSent = true;
-        ws.send(JSON.stringify({ type: "Finalize" }));
+        // CloseStream flushes every buffered utterance (including burst audio from
+        // Expo Go) before Deepgram closes the socket, avoiding early truncation on
+        // the first `from_finalize` frame.
+        ws.send(JSON.stringify({ type: "CloseStream" }));
       };
 
       const finishFinalize = (error?: Error) => {
@@ -131,7 +147,13 @@ export function createDeepgramNova3SttProvider(
       ws.on("message", (raw) => {
         let payload: DeepgramTranscriptMessage;
         try {
-          payload = JSON.parse(raw.toString("utf8")) as DeepgramTranscriptMessage;
+          const textPayload =
+            typeof raw === "string"
+              ? raw
+              : Buffer.isBuffer(raw)
+                ? raw.toString("utf8")
+                : String(raw);
+          payload = JSON.parse(textPayload) as DeepgramTranscriptMessage;
         } catch {
           return;
         }
@@ -150,13 +172,6 @@ export function createDeepgramNova3SttProvider(
           const preview = buildTranscript();
           if (preview.length > 0 && !finalizeRequested) {
             options.onInterimTranscript(preview);
-          }
-
-          if (payload.from_finalize) {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: "CloseStream" }));
-            }
-            finishFinalize();
           }
         }
       });

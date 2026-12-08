@@ -4,13 +4,20 @@ import { createMockVoiceProviders } from "./mockProviders.js";
 import {
   createGeminiFlashLlmProvider,
   createOpenAiStreamingLlmProvider,
+  resolveOpenAiBaseUrl,
 } from "./streamingLlm.js";
-import type { LlmProvider, VoiceProviders } from "./types.js";
+import type { LlmProvider, SttProvider, VoiceProviders } from "./types.js";
+import { createWhisperSttProvider } from "./whisperStt.js";
 
 export interface ResolvedGatewayProviders {
   providerMode: "live" | "mock";
   providers: VoiceProviders;
   voiceId: string;
+  sttProvider: "mock" | "whisper" | "deepgram";
+}
+
+function isGroqOpenAiBaseUrl(baseUrl: string | undefined): boolean {
+  return Boolean(baseUrl && /groq\.com/i.test(baseUrl));
 }
 
 export function createProvidersFromEnv(
@@ -20,11 +27,20 @@ export function createProvidersFromEnv(
   const deepgramKey = env.DEEPGRAM_API_KEY?.trim();
   const geminiKey = env.GEMINI_API_KEY?.trim();
   const openaiKey = env.OPENAI_API_KEY?.trim();
+  const whisperKey = env.WHISPER_API_KEY?.trim() || openaiKey;
+  const whisperBaseUrl = env.WHISPER_BASE_URL?.trim() || env.OPENAI_BASE_URL?.trim();
   const inworldKey = env.INWORLD_API_KEY?.trim();
   const voiceId = env.INWORLD_VOICE_ID?.trim() || "Ashley";
+  const preferredStt = env.STT_PROVIDER?.trim().toLowerCase();
 
+  const useWhisperStt =
+    preferredStt === "whisper" ||
+    preferredStt === "groq" ||
+    (!preferredStt && Boolean(whisperKey) && isGroqOpenAiBaseUrl(whisperBaseUrl));
+
+  const hasSttKey = useWhisperStt ? Boolean(whisperKey) : Boolean(deepgramKey);
   const hasAllLiveKeys = Boolean(
-    deepgramKey && (geminiKey || openaiKey) && inworldKey,
+    hasSttKey && (geminiKey || openaiKey) && inworldKey,
   );
 
   if (requestedMode === "mock" || (!requestedMode && !hasAllLiveKeys)) {
@@ -32,12 +48,38 @@ export function createProvidersFromEnv(
       providerMode: "mock",
       providers: createMockVoiceProviders(),
       voiceId,
+      sttProvider: "mock",
     };
   }
 
-  if (!deepgramKey) {
-    throw new Error("Missing DEEPGRAM_API_KEY required for live provider mode.");
+  let stt: SttProvider;
+  let sttProvider: "whisper" | "deepgram";
+  if (useWhisperStt) {
+    if (!whisperKey) {
+      throw new Error(
+        "STT_PROVIDER=whisper requires WHISPER_API_KEY or OPENAI_API_KEY.",
+      );
+    }
+    const resolvedWhisperBase = resolveOpenAiBaseUrl(whisperBaseUrl);
+    const defaultModel = isGroqOpenAiBaseUrl(resolvedWhisperBase)
+      ? "whisper-large-v3-turbo"
+      : "whisper-1";
+    stt = createWhisperSttProvider({
+      apiKey: whisperKey,
+      baseUrl: resolvedWhisperBase,
+      model: env.WHISPER_STT_MODEL?.trim() || defaultModel,
+    });
+    sttProvider = "whisper";
+  } else {
+    if (!deepgramKey) {
+      throw new Error("Missing DEEPGRAM_API_KEY required for live provider mode.");
+    }
+    stt = createDeepgramNova3SttProvider({
+      apiKey: deepgramKey,
+    });
+    sttProvider = "deepgram";
   }
+
   if (!geminiKey && !openaiKey) {
     throw new Error(
       "Missing GEMINI_API_KEY or OPENAI_API_KEY required for live provider mode.",
@@ -68,10 +110,9 @@ export function createProvidersFromEnv(
   return {
     providerMode: "live",
     voiceId,
+    sttProvider,
     providers: {
-      stt: createDeepgramNova3SttProvider({
-        apiKey: deepgramKey,
-      }),
+      stt,
       llm,
       tts: createInworldRealtimeTtsProvider({
         apiKey: inworldKey,
