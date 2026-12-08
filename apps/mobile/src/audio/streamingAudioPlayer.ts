@@ -2,17 +2,28 @@ import {
   base64ToBytes,
   encodePcm16MonoWav,
 } from "@speechcoach/protocol";
-import { createAudioPlayer } from "expo-audio";
+import { createAudioPlaylist } from "expo-audio";
 import { File, Paths } from "expo-file-system";
 import type { StreamingAudioPlayer } from "../session/createConversationController";
 
-const INITIAL_MIN_SEGMENT_MS = 120;
-const INITIAL_COALESCE_DELAY_MS = 35;
-const PRELOAD_LEAD_MS = 100;
-const PLAYBACK_STATUS_INTERVAL_MS = 15;
-const BOUNDARY_FADE_MS = 2.5;
+// Initial jitter buffer before starting native playback.
+// Holding ~360ms (capped at 160ms wait for short utterances) prevents the first
+// 1–2 network chunks from starving the native queue right after playback starts.
+const INITIAL_BUFFER_MS = 360;
+const INITIAL_COALESCE_TIMEOUT_MS = 160;
 
-interface QueuedPcmSegment {
+// In-flight batching while native AudioPlaylist (AVQueuePlayer / ExoPlayer) is playing.
+// Appending larger WAV tracks while >260ms of audio remains ensures gapless native
+// handoff with zero JS roundtrip or AVAudioSession deactivation between tracks.
+const APPEND_BATCH_MS = 400;
+const APPEND_LOW_WATER_MS = 260;
+const APPEND_COALESCE_TIMEOUT_MS = 120;
+
+const PLAYLIST_UPDATE_INTERVAL_MS = 100;
+const SAFETY_TIMEOUT_MARGIN_MS = 1_500;
+const BOUNDARY_FADE_MS = 1.0;
+
+interface QueuedPcmChunk {
   turnId: string;
   pcmBytes: Uint8Array;
   sampleRateHz: number;
@@ -20,18 +31,36 @@ interface QueuedPcmSegment {
   onDrained: (turnId: string) => void;
 }
 
-export interface AudioPlayerSubscription {
+export interface AudioEventSubscription {
   remove(): void;
 }
 
-export interface AudioPlayerLike {
+export interface AudioPlaylistStatusLike {
+  currentIndex?: number;
+  trackCount?: number;
+  didJustFinish?: boolean;
+  playing?: boolean;
+}
+
+export interface AudioPlaylistTrackChangedLike {
+  previousIndex: number;
+  currentIndex: number;
+}
+
+export interface AudioPlaylistLike {
   addListener(
-    event: "playbackStatusUpdate",
-    listener: (status: { didJustFinish?: boolean }) => void,
-  ): AudioPlayerSubscription;
+    event: "playlistStatusUpdate",
+    listener: (status: AudioPlaylistStatusLike) => void,
+  ): AudioEventSubscription;
+  addListener(
+    event: "trackChanged",
+    listener: (data: AudioPlaylistTrackChangedLike) => void,
+  ): AudioEventSubscription;
   play(): void;
   pause(): void;
-  remove(): void;
+  add(source: { uri: string }): void;
+  clear(): void;
+  destroy(): void;
 }
 
 export interface TempWavFileHandle {
@@ -41,40 +70,61 @@ export interface TempWavFileHandle {
 }
 
 export interface StreamingAudioPlayerOptions {
-  initialMinSegmentMs?: number;
-  initialCoalesceDelayMs?: number;
-  preloadLeadMs?: number;
+  initialBufferMs?: number;
+  initialCoalesceTimeoutMs?: number;
+  appendBatchMs?: number;
+  appendLowWaterMs?: number;
+  appendCoalesceTimeoutMs?: number;
   fadeMs?: number;
-  createPlayer?: (uri: string) => AudioPlayerLike;
+  now?: () => number;
+  createPlaylist?: (sources: Array<{ uri: string }>) => AudioPlaylistLike;
   createTempWavFile?: (seq: number) => TempWavFileHandle;
 }
 
-interface PreparedSegment {
+interface QueuedTrackFile {
+  wavFile: TempWavFileHandle;
+  durationMs: number;
+  deleted: boolean;
+}
+
+interface ActivePlaylistSession {
+  generation: number;
   turnId: string;
   sampleRateHz: number;
-  durationMs: number;
+  playlist: AudioPlaylistLike;
+  tracks: QueuedTrackFile[];
+  currentTrackIndex: number;
+  currentTrackStartedAtMs: number;
   onFirstAudioStarted: () => void;
-  onDrained: (turnId: string) => void;
-  wavFile: TempWavFileHandle;
-  player: AudioPlayerLike;
+  latestOnDrained: (turnId: string) => void;
+  statusSub: AudioEventSubscription;
+  trackSub: AudioEventSubscription;
+  safetyTimer: ReturnType<typeof setTimeout> | null;
+  safetyDeadlineMs: number;
 }
 
 export function createStreamingAudioPlayer(
   options: StreamingAudioPlayerOptions = {},
 ): StreamingAudioPlayer {
-  const initialMinSegmentMs =
-    options.initialMinSegmentMs ?? INITIAL_MIN_SEGMENT_MS;
-  const initialCoalesceDelayMs =
-    options.initialCoalesceDelayMs ?? INITIAL_COALESCE_DELAY_MS;
-  const preloadLeadMs = options.preloadLeadMs ?? PRELOAD_LEAD_MS;
+  const initialBufferMs = options.initialBufferMs ?? INITIAL_BUFFER_MS;
+  const initialCoalesceTimeoutMs =
+    options.initialCoalesceTimeoutMs ?? INITIAL_COALESCE_TIMEOUT_MS;
+  const appendBatchMs = options.appendBatchMs ?? APPEND_BATCH_MS;
+  const appendLowWaterMs = options.appendLowWaterMs ?? APPEND_LOW_WATER_MS;
+  const appendCoalesceTimeoutMs =
+    options.appendCoalesceTimeoutMs ?? APPEND_COALESCE_TIMEOUT_MS;
   const fadeMs = options.fadeMs ?? BOUNDARY_FADE_MS;
-  const createPlayer =
-    options.createPlayer ??
-    ((uri: string) =>
-      createAudioPlayer(
-        { uri },
-        { updateInterval: PLAYBACK_STATUS_INTERVAL_MS },
-      ));
+  const now = options.now ?? (() => Date.now());
+
+  const createPlaylist =
+    options.createPlaylist ??
+    ((sources: Array<{ uri: string }>): AudioPlaylistLike =>
+      createAudioPlaylist({
+        sources,
+        updateInterval: PLAYLIST_UPDATE_INTERVAL_MS,
+        loop: "none",
+      }));
+
   const createTempWavFile =
     options.createTempWavFile ??
     ((seq: number): TempWavFileHandle => {
@@ -95,88 +145,116 @@ export function createStreamingAudioPlayer(
       };
     });
 
-  const queue: QueuedPcmSegment[] = [];
+  const pendingQueue: QueuedPcmChunk[] = [];
   const startedTurns = new Set<string>();
-  let isPlaying = false;
+  let activeSession: ActivePlaylistSession | null = null;
+  let initialTimer: ReturnType<typeof setTimeout> | null = null;
+  let appendTimer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
-  let activePlayerCleanup: (() => void) | null = null;
-  let preloadedSegment: PreparedSegment | null = null;
-  let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
-  let preloadTimer: ReturnType<typeof setTimeout> | null = null;
-  let preloadWindowOpen = false;
   let segmentFileSeq = 0;
 
-  const clearCoalesceTimer = () => {
-    if (coalesceTimer !== null) {
-      clearTimeout(coalesceTimer);
-      coalesceTimer = null;
+  const clearInitialTimer = () => {
+    if (initialTimer !== null) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
     }
   };
 
-  const clearPreloadTimer = () => {
-    if (preloadTimer !== null) {
-      clearTimeout(preloadTimer);
-      preloadTimer = null;
+  const clearAppendTimer = () => {
+    if (appendTimer !== null) {
+      clearTimeout(appendTimer);
+      appendTimer = null;
     }
   };
 
-  const disposePreparedSegment = (segment: PreparedSegment) => {
+  const safeDeleteTrack = (track: QueuedTrackFile) => {
+    if (track.deleted) return;
+    track.deleted = true;
     try {
-      segment.player.pause();
-      segment.player.remove();
-    } catch {
-      // Ignore cleanup errors
-    }
-    try {
-      segment.wavFile.delete();
+      track.wavFile.delete();
     } catch {
       // Ignore cache cleanup errors
     }
   };
 
-  const queuedDurationMsForHeadTurn = (): number => {
-    const head = queue[0];
-    if (!head) return 0;
+  const deleteTracksBefore = (
+    session: ActivePlaylistSession,
+    exclusiveIndex: number,
+  ) => {
+    const limit = Math.min(exclusiveIndex, session.tracks.length);
+    for (let i = 0; i < limit; i += 1) {
+      safeDeleteTrack(session.tracks[i]!);
+    }
+  };
+
+  const pendingDurationMsFor = (
+    turnId: string,
+    sampleRateHz: number,
+  ): number => {
     let totalBytes = 0;
-    for (const item of queue) {
-      if (item.turnId !== head.turnId || item.sampleRateHz !== head.sampleRateHz) {
+    for (const item of pendingQueue) {
+      if (item.turnId !== turnId || item.sampleRateHz !== sampleRateHz) {
         break;
       }
       totalBytes += item.pcmBytes.byteLength;
     }
-    return pcmDurationMs(totalBytes, head.sampleRateHz);
+    return pcmDurationMs(totalBytes, sampleRateHz);
   };
 
-  const dequeueAndPrepareSegment = (): PreparedSegment | null => {
-    if (queue.length === 0) return null;
+  const estimatedRemainingMs = (session: ActivePlaylistSession): number => {
+    const elapsedOnCurrent = Math.max(0, now() - session.currentTrackStartedAtMs);
+    let totalRemaining = 0;
+    for (let i = session.currentTrackIndex; i < session.tracks.length; i += 1) {
+      totalRemaining += session.tracks[i]!.durationMs;
+    }
+    return Math.max(0, totalRemaining - elapsedOnCurrent);
+  };
 
-    const first = queue.shift()!;
+  const drainPendingBatch = (
+    expectedTurnId?: string,
+    expectedSampleRateHz?: number,
+  ): {
+    turnId: string;
+    sampleRateHz: number;
+    track: QueuedTrackFile;
+    onFirstAudioStarted: () => void;
+    onDrained: (turnId: string) => void;
+  } | null => {
+    const head = pendingQueue[0];
+    if (!head) return null;
+    if (
+      expectedTurnId !== undefined &&
+      (head.turnId !== expectedTurnId ||
+        head.sampleRateHz !== expectedSampleRateHz)
+    ) {
+      return null;
+    }
+
+    const first = pendingQueue.shift()!;
     const turnId = first.turnId;
     const sampleRateHz = first.sampleRateHz;
-    const chunksToMerge: Uint8Array[] = [first.pcmBytes];
+    const chunks: Uint8Array[] = [first.pcmBytes];
     let latestOnDrained = first.onDrained;
 
     while (
-      queue.length > 0 &&
-      queue[0]!.turnId === turnId &&
-      queue[0]!.sampleRateHz === sampleRateHz
+      pendingQueue.length > 0 &&
+      pendingQueue[0]!.turnId === turnId &&
+      pendingQueue[0]!.sampleRateHz === sampleRateHz
     ) {
-      const next = queue.shift()!;
-      chunksToMerge.push(next.pcmBytes);
+      const next = pendingQueue.shift()!;
+      chunks.push(next.pcmBytes);
       latestOnDrained = next.onDrained;
     }
 
-    const mergedPcm = concatUint8Arrays(chunksToMerge);
+    const mergedPcm = concatUint8Arrays(chunks);
     const smoothedPcm = applyBoundaryFades(mergedPcm, sampleRateHz, fadeMs);
     const wavBytes = encodePcm16MonoWav(smoothedPcm, sampleRateHz);
     const durationMs = pcmDurationMs(smoothedPcm.byteLength, sampleRateHz);
 
     segmentFileSeq += 1;
     const wavFile = createTempWavFile(segmentFileSeq);
-    let player: AudioPlayerLike;
     try {
       wavFile.write(wavBytes);
-      player = createPlayer(wavFile.uri);
     } catch (err) {
       try {
         wavFile.delete();
@@ -189,139 +267,316 @@ export function createStreamingAudioPlayer(
     return {
       turnId,
       sampleRateHz,
-      durationMs,
+      track: { wavFile, durationMs, deleted: false },
       onFirstAudioStarted: first.onFirstAudioStarted,
       onDrained: latestOnDrained,
-      wavFile,
-      player,
     };
   };
 
-  const tryPreloadNextSegment = () => {
-    if (!isPlaying || preloadedSegment !== null || queue.length === 0) {
-      return;
+  const extendSafetyTimer = (
+    session: ActivePlaylistSession,
+    addedDurationMs: number,
+  ) => {
+    if (session.safetyTimer !== null) {
+      clearTimeout(session.safetyTimer);
+      session.safetyTimer = null;
+    }
+    const currentMs = now();
+    const baseMs = Math.max(currentMs, session.safetyDeadlineMs);
+    session.safetyDeadlineMs =
+      baseMs + Math.max(80, Math.ceil(addedDurationMs)) + SAFETY_TIMEOUT_MARGIN_MS;
+    const delayMs = Math.max(200, session.safetyDeadlineMs - currentMs);
+    session.safetyTimer = setTimeout(() => {
+      handleSessionFinished(session, session.tracks.length);
+    }, delayMs);
+  };
+
+  const teardownSession = (
+    session: ActivePlaylistSession,
+    deleteUpToTrackCount: number,
+  ) => {
+    if (session.safetyTimer !== null) {
+      clearTimeout(session.safetyTimer);
+      session.safetyTimer = null;
     }
     try {
-      preloadedSegment = dequeueAndPrepareSegment();
+      session.statusSub.remove();
     } catch {
-      preloadedSegment = null;
+      // Ignore cleanup errors
+    }
+    try {
+      session.trackSub.remove();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      session.playlist.pause();
+      session.playlist.clear();
+      session.playlist.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    deleteTracksBefore(session, deleteUpToTrackCount);
+  };
+
+  const startPlaylistSession = (params: {
+    turnId: string;
+    sampleRateHz: number;
+    initialTracks: QueuedTrackFile[];
+    onFirstAudioStarted: () => void;
+    onDrained: (turnId: string) => void;
+  }) => {
+    const runGeneration = generation;
+    const {
+      turnId,
+      sampleRateHz,
+      initialTracks,
+      onFirstAudioStarted,
+      onDrained,
+    } = params;
+
+    let playlist: AudioPlaylistLike;
+    try {
+      playlist = createPlaylist(
+        initialTracks.map((t) => ({ uri: t.wavFile.uri })),
+      );
+    } catch {
+      for (const track of initialTracks) {
+        safeDeleteTrack(track);
+      }
+      if (!startedTurns.has(turnId)) {
+        startedTurns.add(turnId);
+        onFirstAudioStarted();
+      }
+      if (!pendingQueue.some((item) => item.turnId === turnId)) {
+        startedTurns.delete(turnId);
+        onDrained(turnId);
+      }
+      return;
+    }
+
+    const totalInitialDurationMs = initialTracks.reduce(
+      (sum, t) => sum + t.durationMs,
+      0,
+    );
+
+    const session: ActivePlaylistSession = {
+      generation: runGeneration,
+      turnId,
+      sampleRateHz,
+      playlist,
+      tracks: [...initialTracks],
+      currentTrackIndex: 0,
+      currentTrackStartedAtMs: now(),
+      onFirstAudioStarted,
+      latestOnDrained: onDrained,
+      statusSub: { remove() {} },
+      trackSub: { remove() {} },
+      safetyTimer: null,
+      safetyDeadlineMs: now(),
+    };
+
+    session.trackSub = playlist.addListener("trackChanged", (data) => {
+      if (activeSession !== session || generation !== runGeneration) return;
+      if (typeof data.currentIndex === "number" && data.currentIndex >= 0) {
+        session.currentTrackIndex = data.currentIndex;
+        session.currentTrackStartedAtMs = now();
+        deleteTracksBefore(session, data.currentIndex);
+      }
+    });
+
+    session.statusSub = playlist.addListener("playlistStatusUpdate", (status) => {
+      if (activeSession !== session || generation !== runGeneration) return;
+      if (status.didJustFinish) {
+        // If JS appended a new track right as the previous last track finished on native,
+        // status.trackCount reflects the count at the moment native finished (< tracks.length).
+        const finishedTrackCount =
+          typeof status.trackCount === "number" &&
+          status.trackCount > 0 &&
+          status.trackCount <= session.tracks.length
+            ? status.trackCount
+            : session.tracks.length;
+        handleSessionFinished(session, finishedTrackCount);
+      }
+    });
+
+    activeSession = session;
+    extendSafetyTimer(session, totalInitialDurationMs);
+
+    if (!startedTurns.has(turnId)) {
+      startedTurns.add(turnId);
+      onFirstAudioStarted();
+    }
+
+    try {
+      playlist.play();
+    } catch {
+      handleSessionFinished(session, session.tracks.length);
     }
   };
 
-  const pumpQueue = async () => {
-    if (isPlaying) return;
-    clearCoalesceTimer();
-
-    const runGeneration = generation;
-    let segment: PreparedSegment | null = null;
-
-    if (preloadedSegment !== null) {
-      segment = preloadedSegment;
-      preloadedSegment = null;
-    } else if (queue.length > 0) {
-      try {
-        segment = dequeueAndPrepareSegment();
-      } catch {
-        const failed = queue[0];
-        if (failed && !startedTurns.has(failed.turnId)) {
-          startedTurns.add(failed.turnId);
-          failed.onFirstAudioStarted();
-        }
-        return;
-      }
+  const handleSessionFinished = (
+    session: ActivePlaylistSession,
+    finishedTrackCount: number,
+  ) => {
+    if (activeSession !== session || generation !== session.generation) {
+      return;
     }
+    clearAppendTimer();
+    activeSession = null;
 
-    if (!segment) return;
+    const unplayedTracks = session.tracks.slice(finishedTrackCount);
+    teardownSession(session, finishedTrackCount);
 
-    isPlaying = true;
-    preloadWindowOpen = false;
-    clearPreloadTimer();
-
-    const activeSegment = segment;
-    const { turnId, durationMs, player } = activeSegment;
-
-    try {
-      if (!startedTurns.has(turnId)) {
-        startedTurns.add(turnId);
-        activeSegment.onFirstAudioStarted();
-      }
-
-      // Preload the next WAV file + native AudioPlayer shortly before this segment finishes
-      // so the transition is seamless instead of incurring disk + player init latency mid-speech.
-      const preloadDelayMs = Math.max(0, Math.floor(durationMs - preloadLeadMs));
-      preloadTimer = setTimeout(() => {
-        preloadTimer = null;
-        if (generation !== runGeneration || !isPlaying) return;
-        preloadWindowOpen = true;
-        tryPreloadNextSegment();
-      }, preloadDelayMs);
-
-      await new Promise<void>((resolve) => {
-        const approxDurationMs = Math.max(80, Math.ceil(durationMs) + 120);
-        const safetyTimer = setTimeout(() => {
-          finish();
-        }, approxDurationMs + 800);
-
-        let settled = false;
-        const subscription = player.addListener(
-          "playbackStatusUpdate",
-          (status) => {
-            if (status.didJustFinish) {
-              finish();
-            }
-          },
-        );
-
-        function finish() {
-          if (settled) return;
-          settled = true;
-          clearTimeout(safetyTimer);
-          subscription.remove();
-          try {
-            player.pause();
-            player.remove();
-          } catch {
-            // Ignore cleanup errors
-          }
-          activePlayerCleanup = null;
-          resolve();
+    // Case 1: Native finished right as JS was appending new track(s) — resume seamlessly
+    // on a fresh playlist with the unplayed track files (plus any newly arrived PCM).
+    if (unplayedTracks.length > 0) {
+      try {
+        const extra = drainPendingBatch(session.turnId, session.sampleRateHz);
+        if (extra) {
+          unplayedTracks.push(extra.track);
+          session.latestOnDrained = extra.onDrained;
         }
-
-        activePlayerCleanup = finish;
-        player.play();
+      } catch {
+        // Keep playing already-written unplayedTracks even if extra write fails
+      }
+      startPlaylistSession({
+        turnId: session.turnId,
+        sampleRateHz: session.sampleRateHz,
+        initialTracks: unplayedTracks,
+        onFirstAudioStarted: session.onFirstAudioStarted,
+        onDrained: session.latestOnDrained,
       });
-    } catch {
-      if (!startedTurns.has(turnId)) {
-        startedTurns.add(turnId);
-        activeSegment.onFirstAudioStarted();
-      }
-    } finally {
-      clearPreloadTimer();
-      preloadWindowOpen = false;
-      try {
-        activeSegment.wavFile.delete();
-      } catch {
-        // Ignore cache cleanup errors
-      }
-    }
-
-    if (generation !== runGeneration) {
       return;
     }
 
-    isPlaying = false;
-
-    const nextPreloaded = preloadedSegment as PreparedSegment | null;
-    const hasMoreForTurn =
-      nextPreloaded?.turnId === turnId ||
-      queue.some((item) => item.turnId === turnId);
-    if (!hasMoreForTurn) {
-      startedTurns.delete(turnId);
-      activeSegment.onDrained(turnId);
+    // Case 2: More PCM for the same turn arrived while finishing -> start immediately
+    if (
+      pendingQueue.length > 0 &&
+      pendingQueue[0]!.turnId === session.turnId
+    ) {
+      startFromPendingQueue();
+      return;
     }
 
-    if (nextPreloaded !== null || queue.length > 0) {
-      void pumpQueue();
+    // Case 3: Turn has no buffered audio left
+    startedTurns.delete(session.turnId);
+    session.latestOnDrained(session.turnId);
+
+    // Case 4: A subsequent turn is already queued -> start it
+    if (pendingQueue.length > 0) {
+      scheduleOrStartInitial();
+    }
+  };
+
+  const startFromPendingQueue = () => {
+    clearInitialTimer();
+    if (activeSession !== null || pendingQueue.length === 0) return;
+
+    const head = pendingQueue[0]!;
+    let batch: ReturnType<typeof drainPendingBatch>;
+    try {
+      batch = drainPendingBatch();
+    } catch {
+      if (!startedTurns.has(head.turnId)) {
+        startedTurns.add(head.turnId);
+        head.onFirstAudioStarted();
+      }
+      return;
+    }
+    if (!batch) return;
+
+    startPlaylistSession({
+      turnId: batch.turnId,
+      sampleRateHz: batch.sampleRateHz,
+      initialTracks: [batch.track],
+      onFirstAudioStarted: batch.onFirstAudioStarted,
+      onDrained: batch.onDrained,
+    });
+  };
+
+  const flushPendingToActivePlaylist = () => {
+    clearAppendTimer();
+    const session = activeSession;
+    if (!session || pendingQueue.length === 0) return;
+
+    let batch: ReturnType<typeof drainPendingBatch>;
+    try {
+      batch = drainPendingBatch(session.turnId, session.sampleRateHz);
+    } catch {
+      return;
+    }
+    if (!batch) return;
+
+    session.tracks.push(batch.track);
+    session.latestOnDrained = batch.onDrained;
+    extendSafetyTimer(session, batch.track.durationMs);
+
+    try {
+      session.playlist.add({ uri: batch.track.wavFile.uri });
+    } catch {
+      // Remove the failed track so it won't block completion
+      session.tracks.pop();
+      safeDeleteTrack(batch.track);
+    }
+  };
+
+  const scheduleOrStartInitial = () => {
+    const head = pendingQueue[0];
+    if (!head || activeSession !== null) return;
+
+    const bufferedMs = pendingDurationMsFor(head.turnId, head.sampleRateHz);
+    if (initialCoalesceTimeoutMs <= 0 || bufferedMs >= initialBufferMs) {
+      clearInitialTimer();
+      startFromPendingQueue();
+      return;
+    }
+
+    if (initialTimer === null) {
+      initialTimer = setTimeout(() => {
+        initialTimer = null;
+        startFromPendingQueue();
+      }, initialCoalesceTimeoutMs);
+    }
+  };
+
+  const scheduleOrAppendToActive = () => {
+    const session = activeSession;
+    if (!session) return;
+    const head = pendingQueue[0];
+    if (
+      !head ||
+      head.turnId !== session.turnId ||
+      head.sampleRateHz !== session.sampleRateHz
+    ) {
+      return;
+    }
+
+    const pendingMs = pendingDurationMsFor(session.turnId, session.sampleRateHz);
+    const remainingMs = estimatedRemainingMs(session);
+
+    if (
+      appendCoalesceTimeoutMs <= 0 ||
+      pendingMs >= appendBatchMs ||
+      remainingMs <= appendLowWaterMs
+    ) {
+      flushPendingToActivePlaylist();
+      return;
+    }
+
+    if (appendTimer === null) {
+      // Never wait longer than the time until we hit the low-water mark
+      const delayMs = Math.max(
+        10,
+        Math.min(
+          appendCoalesceTimeoutMs,
+          Math.floor(remainingMs - appendLowWaterMs),
+        ),
+      );
+      appendTimer = setTimeout(() => {
+        appendTimer = null;
+        flushPendingToActivePlaylist();
+      }, delayMs);
     }
   };
 
@@ -329,7 +584,8 @@ export function createStreamingAudioPlayer(
     enqueueChunk(input) {
       const pcmBytes = base64ToBytes(input.pcmBase64);
       if (pcmBytes.byteLength === 0) return;
-      queue.push({
+
+      pendingQueue.push({
         turnId: input.turnId,
         pcmBytes,
         sampleRateHz: input.sampleRateHz,
@@ -337,52 +593,31 @@ export function createStreamingAudioPlayer(
         onDrained: input.onDrained,
       });
 
-      if (isPlaying) {
-        if (preloadWindowOpen && preloadedSegment === null) {
-          tryPreloadNextSegment();
-        }
-        return;
-      }
-
-      if (
-        initialCoalesceDelayMs <= 0 ||
-        queuedDurationMsForHeadTurn() >= initialMinSegmentMs
-      ) {
-        clearCoalesceTimer();
-        void pumpQueue();
-        return;
-      }
-
-      if (coalesceTimer === null) {
-        coalesceTimer = setTimeout(() => {
-          coalesceTimer = null;
-          void pumpQueue();
-        }, initialCoalesceDelayMs);
+      if (activeSession !== null) {
+        scheduleOrAppendToActive();
+      } else {
+        scheduleOrStartInitial();
       }
     },
 
     stopAll() {
       generation += 1;
-      clearCoalesceTimer();
-      clearPreloadTimer();
-      preloadWindowOpen = false;
-      queue.length = 0;
+      clearInitialTimer();
+      clearAppendTimer();
+      pendingQueue.length = 0;
       startedTurns.clear();
-      if (preloadedSegment !== null) {
-        const stale = preloadedSegment;
-        preloadedSegment = null;
-        disposePreparedSegment(stale);
+      if (activeSession !== null) {
+        const stale = activeSession;
+        activeSession = null;
+        teardownSession(stale, stale.tracks.length);
       }
-      activePlayerCleanup?.();
-      activePlayerCleanup = null;
-      isPlaying = false;
     },
   };
 }
 
 /**
  * Applies a short linear fade-in and fade-out at the edges of a 16-bit signed
- * little-endian PCM segment to eliminate audible DC-step clicks between WAV files.
+ * little-endian PCM segment to eliminate audible DC-step clicks at track boundaries.
  */
 export function applyBoundaryFades(
   pcmBytes: Uint8Array,

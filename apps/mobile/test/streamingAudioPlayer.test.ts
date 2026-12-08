@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "@speechcoach/protocol";
 
 vi.mock("expo-audio", () => ({
-  createAudioPlayer: vi.fn(),
+  createAudioPlaylist: vi.fn(),
 }));
 
 vi.mock("expo-file-system", () => ({
@@ -13,7 +13,9 @@ vi.mock("expo-file-system", () => ({
 import {
   applyBoundaryFades,
   createStreamingAudioPlayer,
-  type AudioPlayerLike,
+  type AudioPlaylistLike,
+  type AudioPlaylistStatusLike,
+  type AudioPlaylistTrackChangedLike,
   type TempWavFileHandle,
 } from "../src/audio/streamingAudioPlayer";
 
@@ -26,17 +28,24 @@ function makeConstantPcm(sampleCount: number, amplitude: number): Uint8Array {
   return buf;
 }
 
-interface FakePlayerRecord {
-  uri: string;
-  played: boolean;
-  paused: boolean;
-  removed: boolean;
-  finish: () => void;
+function makePcmBase64Ms(durationMs: number, sampleRateHz = 24_000): string {
+  const sampleCount = Math.round((sampleRateHz * durationMs) / 1000);
+  return bytesToBase64(makeConstantPcm(sampleCount, 5_000));
 }
 
-function createFakeAudioHarness() {
-  const players: FakePlayerRecord[] = [];
-  const writtenFiles: { uri: string; bytes: Uint8Array; deleted: boolean }[] = [];
+interface FakePlaylistRecord {
+  sources: string[];
+  played: boolean;
+  paused: boolean;
+  cleared: boolean;
+  destroyed: boolean;
+  emitTrackChanged: (previousIndex: number, currentIndex: number) => void;
+  emitFinished: (overrideTrackCount?: number) => void;
+}
+
+function createFakePlaylistHarness() {
+  const playlists: FakePlaylistRecord[] = [];
+  const writtenFiles: Array<{ uri: string; bytes: Uint8Array; deleted: boolean }> = [];
 
   const createTempWavFile = (seq: number): TempWavFileHandle => {
     const entry: { uri: string; bytes: Uint8Array; deleted: boolean } = {
@@ -56,24 +65,47 @@ function createFakeAudioHarness() {
     };
   };
 
-  const createPlayer = (uri: string): AudioPlayerLike => {
-    let listener: ((status: { didJustFinish?: boolean }) => void) | null = null;
-    const record: FakePlayerRecord = {
-      uri,
+  const createPlaylist = (
+    initialSources: Array<{ uri: string }>,
+  ): AudioPlaylistLike => {
+    let statusListener: ((status: AudioPlaylistStatusLike) => void) | null = null;
+    let trackListener: ((data: AudioPlaylistTrackChangedLike) => void) | null = null;
+
+    const record: FakePlaylistRecord = {
+      sources: initialSources.map((s) => s.uri),
       played: false,
       paused: false,
-      removed: false,
-      finish() {
-        listener?.({ didJustFinish: true });
+      cleared: false,
+      destroyed: false,
+      emitTrackChanged(previousIndex: number, currentIndex: number) {
+        trackListener?.({ previousIndex, currentIndex });
+      },
+      emitFinished(overrideTrackCount?: number) {
+        const count = overrideTrackCount ?? record.sources.length;
+        statusListener?.({
+          currentIndex: Math.max(0, count - 1),
+          trackCount: count,
+          didJustFinish: true,
+          playing: false,
+        });
       },
     };
-    players.push(record);
+    playlists.push(record);
+
     return {
-      addListener(_event, cb) {
-        listener = cb;
+      addListener(event: string, listener: (...args: any[]) => void) {
+        if (event === "playlistStatusUpdate") {
+          statusListener = listener as (status: AudioPlaylistStatusLike) => void;
+          return {
+            remove() {
+              statusListener = null;
+            },
+          };
+        }
+        trackListener = listener as (data: AudioPlaylistTrackChangedLike) => void;
         return {
           remove() {
-            listener = null;
+            trackListener = null;
           },
         };
       },
@@ -83,171 +115,273 @@ function createFakeAudioHarness() {
       pause() {
         record.paused = true;
       },
-      remove() {
-        record.removed = true;
+      add(source: { uri: string }) {
+        record.sources.push(source.uri);
+      },
+      clear() {
+        record.cleared = true;
+      },
+      destroy() {
+        record.destroyed = true;
       },
     };
   };
 
-  return { players, writtenFiles, createTempWavFile, createPlayer };
+  return { playlists, writtenFiles, createTempWavFile, createPlaylist };
 }
 
-describe("StreamingAudioPlayer", () => {
+describe("StreamingAudioPlayer (native AudioPlaylist)", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it("applies short linear boundary fades to eliminate DC-step clicks", () => {
-    // 240 samples = 10ms at 24kHz; 2.5ms fade = 60 samples on each edge
-    const pcm = makeConstantPcm(240, 10_000);
-    const faded = applyBoundaryFades(pcm, 24_000, 2.5);
+    // 240 samples = 10ms at 24kHz; 1ms fade = 24 samples on each edge
+    const pcm = makeConstantPcm(240, 12_000);
+    const faded = applyBoundaryFades(pcm, 24_000, 1.0);
     const view = new DataView(faded.buffer);
 
     expect(view.getInt16(0, true)).toBe(0);
-    expect(view.getInt16(30 * 2, true)).toBe(5_000);
-    // Middle samples remain full amplitude
-    expect(view.getInt16(120 * 2, true)).toBe(10_000);
-    // Tail ramps smoothly back to 0
-    expect(view.getInt16((240 - 31) * 2, true)).toBe(5_000);
+    expect(view.getInt16(12 * 2, true)).toBe(6_000);
+    expect(view.getInt16(120 * 2, true)).toBe(12_000);
+    expect(view.getInt16((240 - 13) * 2, true)).toBe(6_000);
     expect(view.getInt16((240 - 1) * 2, true)).toBe(0);
   });
 
-  it("coalesces rapid small initial chunks into a single WAV segment before playing", async () => {
+  it("buffers initial chunks up to the jitter threshold before starting playback", async () => {
     vi.useFakeTimers();
-    const harness = createFakeAudioHarness();
+    const harness = createFakePlaylistHarness();
     const started = vi.fn();
     const drained = vi.fn();
 
     const player = createStreamingAudioPlayer({
-      initialMinSegmentMs: 120,
-      initialCoalesceDelayMs: 35,
-      preloadLeadMs: 50,
-      createPlayer: harness.createPlayer,
+      initialBufferMs: 360,
+      initialCoalesceTimeoutMs: 160,
+      createPlaylist: harness.createPlaylist,
       createTempWavFile: harness.createTempWavFile,
+      now: () => Date.now(),
     });
 
-    // Two 40ms chunks arrive 10ms apart (total 80ms < 120ms threshold)
-    const chunk40ms = bytesToBase64(makeConstantPcm(960, 4_000));
+    // Two 150ms chunks = 300ms (< 360ms): still buffering
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk40ms,
+      pcmBase64: makePcmBase64Ms(150),
       sampleRateHz: 24_000,
       onFirstAudioStarted: started,
       onDrained: drained,
     });
-    expect(harness.players).toHaveLength(0);
-
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(40);
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk40ms,
+      pcmBase64: makePcmBase64Ms(150),
       sampleRateHz: 24_000,
       onFirstAudioStarted: started,
       onDrained: drained,
     });
-    expect(harness.players).toHaveLength(0);
+    expect(harness.playlists).toHaveLength(0);
 
-    // After the 35ms coalesce window, both chunks play as ONE merged WAV
-    await vi.advanceTimersByTimeAsync(30);
-    expect(harness.players).toHaveLength(1);
-    expect(harness.players[0]!.played).toBe(true);
+    // Third 150ms chunk crosses 360ms -> immediately starts ONE merged 450ms track
+    await vi.advanceTimersByTimeAsync(40);
+    player.enqueueChunk({
+      turnId: "turn-1",
+      pcmBase64: makePcmBase64Ms(150),
+      sampleRateHz: 24_000,
+      onFirstAudioStarted: started,
+      onDrained: drained,
+    });
+
+    expect(harness.playlists).toHaveLength(1);
+    expect(harness.playlists[0]!.played).toBe(true);
+    expect(harness.playlists[0]!.sources).toHaveLength(1);
     expect(started).toHaveBeenCalledTimes(1);
-    // 44-byte WAV header + 2 * (960 * 2) PCM bytes
-    expect(harness.writtenFiles[0]!.bytes.byteLength).toBe(44 + 960 * 2 * 2);
+    // 44-byte WAV header + 450ms @ 24kHz * 2 bytes
+    expect(harness.writtenFiles[0]!.bytes.byteLength).toBe(44 + 10_800 * 2);
 
-    harness.players[0]!.finish();
-    await Promise.resolve();
+    harness.playlists[0]!.emitFinished();
     expect(drained).toHaveBeenCalledWith("turn-1");
+    expect(harness.writtenFiles[0]!.deleted).toBe(true);
   });
 
-  it("preloads the next AudioPlayer before the current segment finishes for gapless transitions", async () => {
+  it("starts short utterances promptly when initialCoalesceTimeoutMs elapses", async () => {
     vi.useFakeTimers();
-    const harness = createFakeAudioHarness();
+    const harness = createFakePlaylistHarness();
+    const started = vi.fn();
+
+    const player = createStreamingAudioPlayer({
+      initialBufferMs: 360,
+      initialCoalesceTimeoutMs: 160,
+      createPlaylist: harness.createPlaylist,
+      createTempWavFile: harness.createTempWavFile,
+      now: () => Date.now(),
+    });
+
+    // Short "Hi!" = 180ms (< 360ms)
+    player.enqueueChunk({
+      turnId: "turn-short",
+      pcmBase64: makePcmBase64Ms(180),
+      sampleRateHz: 24_000,
+      onFirstAudioStarted: started,
+      onDrained: vi.fn(),
+    });
+    expect(harness.playlists).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(160);
+    expect(harness.playlists).toHaveLength(1);
+    expect(harness.playlists[0]!.played).toBe(true);
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
+  it("appends subsequent chunks directly to the active AudioPlaylist for gapless native playback", async () => {
+    vi.useFakeTimers();
+    const harness = createFakePlaylistHarness();
     const drained = vi.fn();
 
     const player = createStreamingAudioPlayer({
-      initialMinSegmentMs: 100,
-      initialCoalesceDelayMs: 35,
-      preloadLeadMs: 80,
-      createPlayer: harness.createPlayer,
+      initialBufferMs: 360,
+      initialCoalesceTimeoutMs: 160,
+      appendBatchMs: 400,
+      appendLowWaterMs: 260,
+      appendCoalesceTimeoutMs: 120,
+      createPlaylist: harness.createPlaylist,
       createTempWavFile: harness.createTempWavFile,
+      now: () => Date.now(),
     });
 
-    // 200ms chunk triggers immediate playback (>= 100ms)
-    const chunk200ms = bytesToBase64(makeConstantPcm(4_800, 5_000));
+    // Initial 400ms track starts immediately
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk200ms,
+      pcmBase64: makePcmBase64Ms(400),
       sampleRateHz: 24_000,
       onFirstAudioStarted: vi.fn(),
       onDrained: drained,
     });
-    expect(harness.players).toHaveLength(1);
-    expect(harness.players[0]!.played).toBe(true);
+    expect(harness.playlists).toHaveLength(1);
+    expect(harness.playlists[0]!.sources).toHaveLength(1);
 
-    // Second chunk arrives while first is playing
+    // Next 2 chunks (200ms + 250ms = 450ms) arrive while Track 0 is playing
+    await vi.advanceTimersByTimeAsync(30);
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk200ms,
+      pcmBase64: makePcmBase64Ms(200),
+      sampleRateHz: 24_000,
+      onFirstAudioStarted: vi.fn(),
+      onDrained: drained,
+    });
+    expect(harness.playlists[0]!.sources).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(30);
+    player.enqueueChunk({
+      turnId: "turn-1",
+      pcmBase64: makePcmBase64Ms(250),
       sampleRateHz: 24_000,
       onFirstAudioStarted: vi.fn(),
       onDrained: drained,
     });
 
-    // Advance into preload window (200ms - 80ms = 120ms): second player is prepared BEFORE first finishes
-    await vi.advanceTimersByTimeAsync(125);
-    expect(harness.players).toHaveLength(2);
-    expect(harness.players[1]!.played).toBe(false);
+    // Appended to the SAME native AudioPlaylist (no new player created!)
+    expect(harness.playlists).toHaveLength(1);
+    expect(harness.playlists[0]!.sources).toHaveLength(2);
+    expect(harness.writtenFiles[0]!.deleted).toBe(false);
+    expect(harness.writtenFiles[1]!.deleted).toBe(false);
 
-    // When first finishes, preloaded second player starts playing immediately
-    harness.players[0]!.finish();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(harness.players[1]!.played).toBe(true);
+    // Native playlist advances from Track 0 -> Track 1: Track 0 temp file is cleaned up
+    harness.playlists[0]!.emitTrackChanged(0, 1);
+    expect(harness.writtenFiles[0]!.deleted).toBe(true);
+    expect(harness.writtenFiles[1]!.deleted).toBe(false);
+
+    // Native playlist finishes Track 1: turn drains and Track 1 temp file is cleaned up
+    harness.playlists[0]!.emitFinished();
+    expect(harness.writtenFiles[1]!.deleted).toBe(true);
+    expect(harness.playlists[0]!.destroyed).toBe(true);
+    expect(drained).toHaveBeenCalledWith("turn-1");
+  });
+
+  it("recovers seamlessly if native finishes Track 0 right as JS appends Track 1", async () => {
+    vi.useFakeTimers();
+    const harness = createFakePlaylistHarness();
+    const drained = vi.fn();
+
+    const player = createStreamingAudioPlayer({
+      initialBufferMs: 300,
+      initialCoalesceTimeoutMs: 100,
+      appendBatchMs: 300,
+      appendLowWaterMs: 200,
+      appendCoalesceTimeoutMs: 80,
+      createPlaylist: harness.createPlaylist,
+      createTempWavFile: harness.createTempWavFile,
+      now: () => Date.now(),
+    });
+
+    // Start Track 0
+    player.enqueueChunk({
+      turnId: "turn-race",
+      pcmBase64: makePcmBase64Ms(320),
+      sampleRateHz: 24_000,
+      onFirstAudioStarted: vi.fn(),
+      onDrained: drained,
+    });
+    // Append Track 1
+    player.enqueueChunk({
+      turnId: "turn-race",
+      pcmBase64: makePcmBase64Ms(320),
+      sampleRateHz: 24_000,
+      onFirstAudioStarted: vi.fn(),
+      onDrained: drained,
+    });
+    expect(harness.playlists[0]!.sources).toHaveLength(2);
+
+    // Simulate race: native reports didJustFinish with trackCount=1 (Track 0 ended before add arrived)
+    harness.playlists[0]!.emitFinished(1);
+
+    // Track 0 deleted, Track 1 preserved and immediately launched on a fresh playlist!
+    expect(harness.writtenFiles[0]!.deleted).toBe(true);
+    expect(harness.writtenFiles[1]!.deleted).toBe(false);
+    expect(harness.playlists).toHaveLength(2);
+    expect(harness.playlists[1]!.sources).toEqual([harness.writtenFiles[1]!.uri]);
+    expect(harness.playlists[1]!.played).toBe(true);
     expect(drained).not.toHaveBeenCalled();
 
-    // When second finishes, turn drains cleanly
-    harness.players[1]!.finish();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(drained).toHaveBeenCalledWith("turn-1");
+    // When Track 1 finishes on the recovery playlist, turn drains cleanly
+    harness.playlists[1]!.emitFinished();
+    expect(harness.writtenFiles[1]!.deleted).toBe(true);
+    expect(drained).toHaveBeenCalledWith("turn-race");
   });
 
-  it("disposes both active and preloaded players on stopAll without firing onDrained", async () => {
+  it("clears, destroys playlist, and deletes all temp WAV files on stopAll without firing onDrained", () => {
     vi.useFakeTimers();
-    const harness = createFakeAudioHarness();
+    const harness = createFakePlaylistHarness();
     const drained = vi.fn();
 
     const player = createStreamingAudioPlayer({
-      initialMinSegmentMs: 100,
-      initialCoalesceDelayMs: 0,
-      preloadLeadMs: 80,
-      createPlayer: harness.createPlayer,
+      initialBufferMs: 300,
+      initialCoalesceTimeoutMs: 0,
+      appendBatchMs: 300,
+      appendCoalesceTimeoutMs: 0,
+      createPlaylist: harness.createPlaylist,
       createTempWavFile: harness.createTempWavFile,
+      now: () => Date.now(),
     });
 
-    const chunk200ms = bytesToBase64(makeConstantPcm(4_800, 5_000));
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk200ms,
+      pcmBase64: makePcmBase64Ms(350),
       sampleRateHz: 24_000,
       onFirstAudioStarted: vi.fn(),
       onDrained: drained,
     });
     player.enqueueChunk({
       turnId: "turn-1",
-      pcmBase64: chunk200ms,
+      pcmBase64: makePcmBase64Ms(350),
       sampleRateHz: 24_000,
       onFirstAudioStarted: vi.fn(),
       onDrained: drained,
     });
-
-    await vi.advanceTimersByTimeAsync(125);
-    expect(harness.players).toHaveLength(2);
 
     player.stopAll();
-    await vi.advanceTimersByTimeAsync(0);
 
-    expect(harness.players[0]!.removed).toBe(true);
-    expect(harness.players[1]!.removed).toBe(true);
+    expect(harness.playlists[0]!.paused).toBe(true);
+    expect(harness.playlists[0]!.cleared).toBe(true);
+    expect(harness.playlists[0]!.destroyed).toBe(true);
     expect(harness.writtenFiles[0]!.deleted).toBe(true);
     expect(harness.writtenFiles[1]!.deleted).toBe(true);
     expect(drained).not.toHaveBeenCalled();
