@@ -5,11 +5,25 @@ import {
 import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
+  PersonaClientMessage,
+  PersonaGatewayEvent,
   RecordingGestureMode,
   RescueSuggestion,
+  RewriteSuggestion,
   ServerTurnMetrics,
   VoiceErrorCode,
 } from "@speechcoach/protocol";
+import {
+  INITIAL_BUBBLE_ASSIST_STATE,
+  beginAssistRequest,
+  beginRemove,
+  beginSave,
+  failSave,
+  finishRemove,
+  reduceBubbleAssistEvent,
+  resetForNewConnection,
+  type BubbleAssistState,
+} from "./bubbleAssistModel";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 export type ConversationPhase = "idle" | "recording" | "processing" | "playing";
@@ -79,6 +93,8 @@ export interface ConversationViewState {
   canReplayLastReply: boolean;
   /** The latest AI reply is being played again right now. */
   isReplayingLastReply: boolean;
+  /** Translations, better ways to say it and saves of tapped bubbles (see bubbleAssistModel). */
+  bubbleAssist: BubbleAssistState;
 }
 
 /** Preferences that follow the user across devices once stored in their profile. */
@@ -159,6 +175,11 @@ export interface CreateConversationControllerOptions {
    * Defaults to `setTimeout`.
    */
   scheduleTimer?: (callback: () => void, delayMs: number) => () => void;
+  /**
+   * Removes a saved expression from the user's collection (the gateway only adds).
+   * Without it a saved expression cannot be taken back from a bubble.
+   */
+  removeSavedExpression?: (expressionId: string) => Promise<void>;
 }
 
 export interface ConversationController {
@@ -193,6 +214,25 @@ export interface ConversationController {
   replayLastReply(): void;
   /** Clears the conversation on screen and reconnects, e.g. after switching accounts. */
   startFreshConversation(): void;
+  /**
+   * Sends a character or scenario request on the live session. Returns false when there
+   * is no live session to carry it, so the caller can wait for one.
+   */
+  sendPersonaMessage(message: PersonaClientMessage): boolean;
+  /** Character and scenario answers from the gateway, after the controller has seen them. */
+  subscribePersonaEvents(listener: (event: PersonaGatewayEvent) => void): () => void;
+  /**
+   * Leaves the current character conversation: whatever is being recorded or played stops,
+   * replies still on their way are ignored, and the screen is cleared. Stays connected.
+   */
+  endConversation(): void;
+  /**
+   * A bubble was opened: asks for its translation (AI reply) or better ways to say it
+   * (user line), unless the answer is already here or on its way.
+   */
+  requestBubbleAssist(messageId: string): void;
+  /** Saves a suggested sentence to the user's collection, or removes it when saved. */
+  toggleSavedExpression(suggestion: RewriteSuggestion, sourceTurnId: string): void;
   dispose(): Promise<void>;
 }
 
@@ -200,6 +240,20 @@ export interface ConversationController {
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 const DEV_TELEMETRY_TURN_LIMIT = 20;
+
+const PERSONA_EVENT_TYPES: ReadonlySet<string> = new Set<PersonaGatewayEvent["type"]>([
+  "scenario.brief",
+  "scenario.failed",
+  "scenario.started",
+  "character.drafted",
+  "character.saved",
+  "character.listed",
+  "character.failed",
+]);
+
+function isPersonaEvent(event: GatewayToClientEvent): event is PersonaGatewayEvent {
+  return PERSONA_EVENT_TYPES.has(event.type);
+}
 
 /**
  * Errors with which the gateway ends the session on purpose. Reconnecting automatically
@@ -241,6 +295,7 @@ interface InternalCoreState {
   voiceId: string | null;
   canReplayLastReply: boolean;
   isReplayingLastReply: boolean;
+  bubbleAssist: BubbleAssistState;
 }
 
 interface CachedReplyAudio {
@@ -261,6 +316,7 @@ export function createConversationController(
     onPreferencesChanged,
     onHaptic,
     scheduleTimer = scheduleWithSetTimeout,
+    removeSavedExpression,
   } = options;
 
   let socket: GatewaySocketHandle | null = null;
@@ -292,6 +348,7 @@ export function createConversationController(
   let cancelReconnectTimer: (() => void) | null = null;
   let recorderOpsInFlight = 0;
   let recorderTail: Promise<void> = Promise.resolve();
+  let bubbleRequestCounter = 0;
 
   let core: InternalCoreState = {
     connectionStatus: "disconnected",
@@ -308,6 +365,7 @@ export function createConversationController(
     voiceId: null,
     canReplayLastReply: false,
     isReplayingLastReply: false,
+    bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
@@ -319,6 +377,7 @@ export function createConversationController(
   };
   const listeners = new Set<() => void>();
   const micLevelListeners = new Set<(level: number) => void>();
+  const personaListeners = new Set<(event: PersonaGatewayEvent) => void>();
 
   /**
    * The only place state changes. Both snapshots keep their object identity unless
@@ -643,7 +702,12 @@ export function createConversationController(
   ) => {
     if (interruptReplay) stopReplay();
     dropTurnInProgress();
-    updateCore({ connectionStatus: "disconnected", connectionNotice: notice });
+    updateCore({
+      connectionStatus: "disconnected",
+      connectionNotice: notice,
+      // The gateway forgot this connection's turns; answers already here are kept
+      bubbleAssist: resetForNewConnection(core.bubbleAssist),
+    });
   };
 
   const handleUnexpectedClose = () => {
@@ -676,7 +740,61 @@ export function createConversationController(
     settleAfterConnectionLoss({ message, canRetry: true }, true);
   };
 
+  /**
+   * Takes everything of the current conversation off the screen and out of the speaker.
+   * Turns still in flight are marked as thrown away, so their late events are ignored.
+   */
+  const clearConversation = (patch: Partial<InternalCoreState> = {}) => {
+    stopReplay();
+    stopAudition();
+    if (core.phase === "recording" && activeTurnId !== null) {
+      socket?.send({ type: "turn.cancel", turnId: activeTurnId });
+    }
+    for (const turnId of [activeTurnId, playbackActiveTurnId]) {
+      if (turnId !== null) cancelledTurnIds.add(turnId);
+    }
+    abandonRecordingInProgress();
+    player.stopAll();
+    incomingReplyAudio = null;
+    lastReplyAudio = null;
+    activeTurnId = null;
+    playbackActiveTurnId = null;
+    serverCompletedTurnId = null;
+    mutedReplyTurnId = null;
+    speechStoppedAtMs = null;
+    commit(
+      {
+        messages: [],
+        rescue: null,
+        liveUserTranscript: "",
+        canReplayLastReply: false,
+        isReplayingLastReply: false,
+        bannerMessage: null,
+        phase: "idle",
+        bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
+        ...patch,
+      },
+      { lastTtfaMs: null, turns: [] },
+    );
+  };
+
+  const handlePersonaEvent = (event: PersonaGatewayEvent) => {
+    if (event.type === "scenario.started") {
+      // A new conversation: the character speaks first, as an AI-only turn with no
+      // user bubble. Until its first words arrive the screen shows it thinking.
+      clearConversation({ phase: "processing" });
+      activeTurnId = event.openingTurnId;
+    }
+    for (const listener of personaListeners) {
+      listener(event);
+    }
+  };
+
   const handleGatewayEvent = (event: GatewayToClientEvent) => {
+    if (isPersonaEvent(event)) {
+      handlePersonaEvent(event);
+      return;
+    }
     if (
       "turnId" in event &&
       typeof event.turnId === "string" &&
@@ -684,6 +802,11 @@ export function createConversationController(
     ) {
       // The user threw this recording away; nothing about it belongs on screen
       return;
+    }
+    // Bubble help and saves keep their own state; turn completions also feed it
+    const nextBubbleAssist = reduceBubbleAssistEvent(core.bubbleAssist, event);
+    if (nextBubbleAssist !== core.bubbleAssist) {
+      updateCore({ bubbleAssist: nextBubbleAssist });
     }
     switch (event.type) {
       case "session.ready": {
@@ -702,6 +825,8 @@ export function createConversationController(
       }
       case "transcript.final": {
         updateCore({ liveUserTranscript: "" });
+        // Nothing was said (an opening line has no user side): no empty bubble
+        if (event.text.trim().length === 0) break;
         upsertMessage({
           id: `${event.turnId}:user`,
           turnId: event.turnId,
@@ -908,7 +1033,10 @@ export function createConversationController(
     activeConnectionId = connectionId;
     const isCurrent = () => activeConnectionId === connectionId;
     cancelledTurnIds.clear();
-    updateCore({ connectionStatus: "connecting" });
+    updateCore({
+      connectionStatus: "connecting",
+      bubbleAssist: resetForNewConnection(core.bubbleAssist),
+    });
     socket = transport.connect({
       onOpen() {
         const openedSocket = socket;
@@ -1143,26 +1271,74 @@ export function createConversationController(
     },
 
     startFreshConversation() {
-      stopReplay();
-      stopAudition();
       // Nothing of the previous account may keep being recorded or played
-      abandonRecordingInProgress();
-      player.stopAll();
-      incomingReplyAudio = null;
-      lastReplyAudio = null;
-      activeTurnId = null;
-      playbackActiveTurnId = null;
-      commit(
-        {
-          messages: [],
-          rescue: null,
-          liveUserTranscript: "",
-          canReplayLastReply: false,
-          phase: "idle",
-        },
-        { lastTtfaMs: null, turns: [] },
-      );
+      clearConversation();
       connect();
+    },
+
+    sendPersonaMessage(message) {
+      if (core.connectionStatus !== "connected" || !socket) return false;
+      socket.send(message);
+      return true;
+    },
+
+    subscribePersonaEvents(listener) {
+      personaListeners.add(listener);
+      return () => {
+        personaListeners.delete(listener);
+      };
+    },
+
+    endConversation() {
+      clearConversation();
+    },
+
+    requestBubbleAssist(messageId) {
+      if (core.connectionStatus !== "connected") return;
+      const message = core.messages.find((m) => m.id === messageId);
+      if (!message) return;
+      bubbleRequestCounter += 1;
+      const requestId = `assist-${bubbleRequestCounter}`;
+      const { state, request } = beginAssistRequest(core.bubbleAssist, message, requestId);
+      if (!request) return;
+      updateCore({ bubbleAssist: state });
+      socket?.send({ type: "assist.request", requestId, ...request });
+    },
+
+    toggleSavedExpression(suggestion, sourceTurnId) {
+      const removal = beginRemove(core.bubbleAssist, suggestion.english);
+      if (removal.expressionId !== null) {
+        if (!removeSavedExpression) return;
+        const { expressionId } = removal;
+        updateCore({ bubbleAssist: removal.state });
+        const settle = (outcome: { ok: true } | { ok: false }) => {
+          updateCore({
+            bubbleAssist: finishRemove(core.bubbleAssist, suggestion.english, outcome),
+          });
+        };
+        void removeSavedExpression(expressionId).then(
+          () => settle({ ok: true }),
+          () => settle({ ok: false }),
+        );
+        return;
+      }
+      bubbleRequestCounter += 1;
+      const requestId = `save-${bubbleRequestCounter}`;
+      const { state, send } = beginSave(core.bubbleAssist, suggestion.english, requestId);
+      if (!send) return;
+      if (core.connectionStatus !== "connected" || !socket) {
+        updateCore({ bubbleAssist: failSave(core.bubbleAssist, suggestion.english) });
+        return;
+      }
+      updateCore({ bubbleAssist: state });
+      socket.send({
+        type: "expression.save",
+        requestId,
+        english: suggestion.english,
+        chineseNote: suggestion.chineseNote,
+        register: suggestion.register,
+        sourceTurnId,
+      });
     },
 
     async dispose() {
@@ -1218,6 +1394,7 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     voiceId: core.voiceId,
     canReplayLastReply: core.canReplayLastReply,
     isReplayingLastReply: core.isReplayingLastReply,
+    bubbleAssist: core.bubbleAssist,
   };
 }
 

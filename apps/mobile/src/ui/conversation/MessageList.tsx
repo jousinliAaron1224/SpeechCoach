@@ -121,7 +121,8 @@ export function MessageList({
     lastMessage,
     lastMessageIdAtTurnStart: turnStart.lastMessageId,
   });
-  const showWelcome = messages.length === 0;
+  // A character conversation opens with the character speaking: no welcome while that line is on its way
+  const showWelcome = messages.length === 0 && !turnInProgress;
 
   const onToggleExpanded = useCallback((messageId: string) => {
     setExpandedMessageId((current) =>

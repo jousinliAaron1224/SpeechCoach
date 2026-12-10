@@ -44,7 +44,10 @@ export function createGeminiFlashLlmProvider(
           })),
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: LLM_MAX_REPLY_TOKENS,
+            maxOutputTokens: input.maxOutputTokens ?? LLM_MAX_REPLY_TOKENS,
+            ...(input.responseFormat === "json"
+              ? { responseMimeType: "application/json" }
+              : {}),
             thinkingConfig: model.startsWith("gemini-3")
               ? { thinkingLevel: "MINIMAL" }
               : { thinkingBudget: 0 },
@@ -110,7 +113,10 @@ export function createOpenAiStreamingLlmProvider(
           model,
           stream: true,
           temperature: 0.7,
-          max_tokens: LLM_MAX_REPLY_TOKENS,
+          max_tokens: input.maxOutputTokens ?? LLM_MAX_REPLY_TOKENS,
+          ...(input.responseFormat === "json"
+            ? { response_format: { type: "json_object" } }
+            : {}),
           messages: [
             { role: "system", content: input.systemPrompt },
             ...input.messages.map((m) => ({
