@@ -5,12 +5,12 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.speechcoach.mobile",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "SpeechCoach 需要麥克風權限以進行即時英文口說練習。"
+        "NSMicrophoneUsageDescription": "SpeechCoach 需要麥克風權限以進行即時英文口說練習。",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
@@ -31,7 +31,17 @@
         {
           "enablePhoneStateHandling": false
         }
+      ],
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "backgroundColor": "#F8F6F1"
+        }
       ]
-    ]
+    ],
+    "icon": "./assets/icon.png"
   }
 }

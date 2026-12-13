@@ -9,6 +9,7 @@ primary_region = "nrt"
   PORT = "8787"
   HOST = "0.0.0.0"
   GATEWAY_REGION = "ap-northeast-1"
+  AI_PROVIDER_MODE = "live"
   INWORLD_TTS_MODEL = "inworld-tts-2-flash"
 
 [http_service]
@@ -16,7 +17,7 @@ primary_region = "nrt"
   force_https = true
   auto_stop_machines = "suspend"
   auto_start_machines = true
-  min_machines_running = 1
+  min_machines_running = 0
 
   [http_service.concurrency]
     type = "connections"
@@ -29,3 +30,7 @@ primary_region = "nrt"
     grace_period = "5s"
     method = "GET"
     path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

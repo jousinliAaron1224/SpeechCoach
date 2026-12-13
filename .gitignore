@@ -10,3 +10,5 @@ coverage/
 !.env.example
 .DS_Store
 .scratch/
+apps/mobile/ios/
+apps/mobile/android/
