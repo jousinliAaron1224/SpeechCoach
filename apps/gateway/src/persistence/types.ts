@@ -1,4 +1,14 @@
-import type { ExpressionRegister, RewriteSuggestion } from "@speechcoach/protocol";
+import type {
+  Accent,
+  CustomCharacterFields,
+  Difficulty,
+  ExpressionRegister,
+  PersonaId,
+  RewriteSuggestion,
+  SavedCustomCharacter,
+  TargetBand,
+  TrainingMode,
+} from "@speechcoach/protocol";
 
 export interface AuthenticatedUser {
   userId: string;
@@ -43,10 +53,27 @@ export interface MessageAssistCache {
   rewrite?: RewriteSuggestion[];
 }
 
+/** The character conversation a session row records (Ticket 06). */
+export interface SessionScenarioRecord {
+  personaId: PersonaId;
+  trainingMode: TrainingMode;
+  difficulty: Difficulty | null;
+  targetBand: TargetBand | null;
+  accent: Accent;
+  /** Prepared scenario id, IELTS practice type or daily-life character id; null when user-written. */
+  scenarioKey: string | null;
+  /** The saved custom character practised, when there is one. */
+  customCharacterId: string | null;
+  /** Generated details and the brief, stored as `sessions.scenario_brief`. */
+  scenarioBrief: Record<string, unknown>;
+}
+
 export interface SessionStore {
   startSession(input: {
     userId: string;
     chineseRescueEnabled: boolean;
+    /** Absent for a conversation that did not start from a character. */
+    scenario?: SessionScenarioRecord;
   }): Promise<string>;
   recordTurn(turn: RecordedTurn): Promise<void>;
   completeSession(input: {
@@ -98,8 +125,35 @@ export interface SavedExpressionStore {
   }): Promise<void>;
 }
 
+export class CustomCharacterNotFoundError extends Error {
+  constructor() {
+    super("Custom character not found");
+    this.name = "CustomCharacterNotFoundError";
+  }
+}
+
+/** Character selection data: custom characters and recent daily-life draws. */
+export interface ScenarioStore {
+  /** Daily-life character ids of the user's most recent sessions, newest first. */
+  listRecentLifeCharacterIds(userId: string, limit: number): Promise<string[]>;
+  /** The user's custom characters, most recently changed first. */
+  listCustomCharacters(userId: string): Promise<SavedCustomCharacter[]>;
+  /** Null when the character does not exist or belongs to someone else. */
+  getCustomCharacter(userId: string, characterId: string): Promise<SavedCustomCharacter | null>;
+  /**
+   * Creates a custom character, or updates the user's own one when `characterId` is
+   * given (throws `CustomCharacterNotFoundError` when there is no such character).
+   */
+  saveCustomCharacter(input: {
+    userId: string;
+    fields: CustomCharacterFields;
+    characterId?: string;
+  }): Promise<SavedCustomCharacter>;
+}
+
 export interface GatewayPersistence {
   auth: AuthVerifier;
   store: SessionStore;
   expressions: SavedExpressionStore;
+  scenarios: ScenarioStore;
 }

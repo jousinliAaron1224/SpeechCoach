@@ -1,5 +1,7 @@
 export { encodePcm16MonoWav, stripWavHeaderIfPresent } from "./wav";
 export { bytesToBase64, base64ToBytes } from "./base64";
+export * from "./personas";
+import type { PersonaClientMessage, PersonaGatewayEvent } from "./personas";
 
 export type RecordingGestureMode = "hold" | "tap";
 
@@ -99,6 +101,7 @@ export interface RewriteSuggestion {
 }
 
 export type ClientToGatewayMessage =
+  | PersonaClientMessage
   | ({
       type: "session.start";
       sessionId?: string;
@@ -155,6 +158,7 @@ export type ClientToGatewayMessage =
     };
 
 export type GatewayToClientEvent =
+  | PersonaGatewayEvent
   | {
       type: "session.ready";
       sessionId: string;

@@ -10,6 +10,7 @@ import {
   TRANSLATION_SYSTEM_PROMPT,
 } from "../pipeline/bubbleAssist.js";
 import { RESCUE_SYSTEM_PROMPT } from "../pipeline/chineseRescue.js";
+import { mockScenarioReply } from "./mockScenarioReplies.js";
 
 const SAMPLE_USER_UTTERANCES = [
   "Hi, I want to practice giving a concise sprint update to my global team.",
@@ -122,6 +123,12 @@ export function createMockVoiceProviders(): VoiceProviders {
       if (input.systemPrompt === RESCUE_SYSTEM_PROMPT) {
         await sleep(110, input.signal);
         if (!input.signal.aborted) yield SAMPLE_RESCUE_OUTPUT;
+        return;
+      }
+      const scenarioReply = mockScenarioReply(input);
+      if (scenarioReply !== null) {
+        await sleep(90, input.signal);
+        if (!input.signal.aborted) yield scenarioReply;
         return;
       }
       const cannedAssist = pickCannedAssistOutput(

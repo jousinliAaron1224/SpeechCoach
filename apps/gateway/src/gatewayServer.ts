@@ -12,6 +12,10 @@ import {
   isVoiceId,
   type SessionPreferences,
 } from "@speechcoach/protocol";
+import {
+  createMemoryScenarioStore,
+  type MemoryScenarioStore,
+} from "./persistence/memoryScenarioStore.js";
 import type { GatewayGuardrails } from "./guardrails.js";
 import {
   createSessionRecorder,
@@ -26,6 +30,15 @@ import { createExpressionSaver } from "./pipeline/expressionSaver.js";
 import { createTurnMemory } from "./pipeline/turnMemory.js";
 import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
 import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
+import { createConversationPrompt } from "./scenarios/conversationPrompt.js";
+import {
+  scenarioBriefRecord,
+  type PreparedScenario,
+} from "./scenarios/preparedScenario.js";
+import {
+  SCENARIO_FAILURE_MESSAGES,
+  createScenarioService,
+} from "./scenarios/scenarioService.js";
 
 export interface GatewayConnectionConfig {
   region: string;
@@ -40,6 +53,13 @@ export interface GatewayConnectionConfig {
   deviceKey?: string;
   /** Ends the underlying connection, e.g. when another device takes over the account. */
   closeConnection?: () => void;
+  /**
+   * Custom characters and daily-life history when no persistence is configured; shared
+   * by every connection of a server. Defaults to one store per connection.
+   */
+  localScenarios?: MemoryScenarioStore;
+  /** Seeds and daily-life draws; tests make it deterministic. */
+  scenarioRandom?: () => number;
 }
 
 export interface GatewayConnectionHandle {
@@ -60,10 +80,14 @@ export function attachGatewayConnection(
     guardrails,
     deviceKey = "unknown-device",
     closeConnection,
+    localScenarios = createMemoryScenarioStore(),
+    scenarioRandom,
   } = config;
   let sessionId: string = randomUUID();
   let currentTurnId: string | null = null;
   let recorder: SessionRecorder | null = null;
+  /** Recorders of earlier conversations on this connection, still finishing their writes. */
+  const retiringRecorders: Array<Promise<void>> = [];
   let signedInUser: AuthenticatedUser | null = null;
   let releaseStreamClaim: (() => void) | null = null;
   // Without persistence configured (local mock/dev) every connection may talk right away.
@@ -151,6 +175,100 @@ export function attachGatewayConnection(
     },
   });
 
+  const scenarioService = createScenarioService({
+    llm: providers.llm,
+    onEvent: sendEvent,
+    random: scenarioRandom,
+    getAccount() {
+      if (!persistence) {
+        return { userId: `local:${deviceKey}`, store: localScenarios, persisted: false };
+      }
+      if (!sessionOpen || !signedInUser) return null;
+      return { userId: signedInUser.userId, store: persistence.scenarios, persisted: true };
+    },
+    onInternalError({ stage, error }) {
+      console.error("[speechcoach-gateway] scenario error:", {
+        sessionId,
+        stage,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const createRecorder = (
+    user: AuthenticatedUser,
+    store: GatewayPersistence["store"],
+    scenario?: PreparedScenario,
+  ): SessionRecorder =>
+    createSessionRecorder({
+      store,
+      user,
+      isChineseRescueEnabled: () => session.isChineseRescueEnabled(),
+      ...(scenario
+        ? {
+            scenario: {
+              personaId: scenario.plan.personaId,
+              trainingMode: scenario.plan.trainingMode,
+              difficulty: scenario.plan.difficulty,
+              targetBand: scenario.plan.targetBand,
+              accent: scenario.plan.accent,
+              scenarioKey: scenario.plan.scenarioKey,
+              customCharacterId: scenario.plan.customCharacterId,
+              scenarioBrief: scenarioBriefRecord(scenario),
+            },
+          }
+        : {}),
+      onError(error) {
+        console.error("[speechcoach-gateway] persistence error:", {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    });
+
+  /**
+   * Starts the conversation of a prepared brief: a new session, the character's prompt
+   * and voice, then the character's opening line.
+   */
+  const beginScenario = (
+    begin: Extract<ClientToGatewayMessage, { type: "scenario.begin" }>,
+  ) => {
+    const fail = (message: string) =>
+      sendEvent({ type: "scenario.failed", requestId: begin.requestId, message });
+    if (!sessionOpen) {
+      fail(SCENARIO_FAILURE_MESSAGES.signInRequired);
+      return;
+    }
+    const prepared = scenarioService.getPrepared(begin.briefId);
+    if (!prepared) {
+      fail(SCENARIO_FAILURE_MESSAGES.briefExpired);
+      return;
+    }
+
+    currentTurnId = null;
+    session.resetConversation(createConversationPrompt(prepared));
+    session.setVoiceOutput({ voiceId: prepared.voiceId });
+    if (persistence && signedInUser) {
+      // Each character conversation is its own practice session
+      const previous = recorder;
+      recorder = createRecorder(signedInUser, persistence.store, prepared);
+      if (previous) retiringRecorders.push(previous.close());
+    }
+    scenarioService.notePlayed(prepared);
+    sessionId = randomUUID();
+    const openingTurnId = `opening-${randomUUID()}`;
+    sendEvent({
+      type: "scenario.started",
+      requestId: begin.requestId,
+      briefId: prepared.briefId,
+      sessionId,
+      openingTurnId,
+      trainingMode: prepared.plan.trainingMode,
+      voiceId: prepared.voiceId,
+    });
+    void session.speakOpening({ turnId: openingTurnId });
+  };
+
   const applyPreferences = (preferences: SessionPreferences) => {
     if (preferences.chineseRescueEnabled !== undefined) {
       session.setChineseRescueEnabled(preferences.chineseRescueEnabled);
@@ -209,17 +327,7 @@ export function attachGatewayConnection(
           closeConnection?.();
         }) ?? null;
       signedInUser = user;
-      recorder = createSessionRecorder({
-        store: persistence.store,
-        user,
-        isChineseRescueEnabled: () => session.isChineseRescueEnabled(),
-        onError(error) {
-          console.error("[speechcoach-gateway] persistence error:", {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        },
-      });
+      recorder = createRecorder(user, persistence.store);
       sessionOpen = true;
     }
 
@@ -302,6 +410,36 @@ export function attachGatewayConnection(
           void expressionSaver.handleSave(parsed);
           break;
         }
+        case "scenario.prepare": {
+          // Waits for sign-in to be checked, but never holds up the turns behind it
+          controlQueue = controlQueue.then(() => {
+            void scenarioService.prepare(parsed);
+          });
+          break;
+        }
+        case "scenario.begin": {
+          // Queued: the new conversation starts in order with turn messages
+          controlQueue = controlQueue.then(() => beginScenario(parsed));
+          break;
+        }
+        case "character.draft": {
+          controlQueue = controlQueue.then(() => {
+            void scenarioService.draftCharacter(parsed);
+          });
+          break;
+        }
+        case "character.save": {
+          controlQueue = controlQueue.then(() => {
+            void scenarioService.saveCharacter(parsed);
+          });
+          break;
+        }
+        case "character.list": {
+          controlQueue = controlQueue.then(() => {
+            void scenarioService.listCharacters(parsed);
+          });
+          break;
+        }
         case "turn.start": {
           currentTurnId = parsed.turnId;
           controlQueue = controlQueue.then(() => {
@@ -351,9 +489,11 @@ export function attachGatewayConnection(
         releaseStreamClaim?.();
         releaseStreamClaim = null;
         bubbleAssist.close();
+        scenarioService.close();
         const pendingSaves = expressionSaver.close();
         await session.close();
         await recorder?.close();
+        await Promise.allSettled(retiringRecorders);
         // Saves accepted before the hang-up still land in the user's collection
         await pendingSaves;
       })();
@@ -425,6 +565,8 @@ export async function createGatewayServer(
   });
 
   const openConnections = new Set<GatewayConnectionHandle>();
+  // Without a database, custom characters and daily-life history live as long as the server
+  const localScenarios = persistence ? undefined : createMemoryScenarioStore();
 
   wss.on("connection", (socket, request) => {
     const connection = attachGatewayConnection({
@@ -435,6 +577,7 @@ export async function createGatewayServer(
       persistence,
       guardrails,
       deviceKey: resolveClientAddress(request),
+      localScenarios,
       closeConnection() {
         socket.close(4001, "session ended by gateway");
       },
@@ -568,6 +711,50 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
         ...(msg.register !== undefined ? { register: msg.register } : {}),
         ...(msg.sourceTurnId !== undefined ? { sourceTurnId: msg.sourceTurnId } : {}),
       };
+    case "scenario.prepare":
+      // The selection itself is checked by the scenario service, which answers with
+      // scenario.failed, so the client is never left waiting.
+      if (!isRequestId(msg.requestId) || !msg.selection || typeof msg.selection !== "object") {
+        return null;
+      }
+      return {
+        type: "scenario.prepare",
+        requestId: msg.requestId,
+        selection: msg.selection as Extract<
+          ClientToGatewayMessage,
+          { type: "scenario.prepare" }
+        >["selection"],
+      };
+    case "scenario.begin":
+      if (!isRequestId(msg.requestId) || !isRequestId(msg.briefId)) return null;
+      return { type: "scenario.begin", requestId: msg.requestId, briefId: msg.briefId };
+    case "character.draft":
+      if (
+        !isRequestId(msg.requestId) ||
+        typeof msg.description !== "string" ||
+        msg.description.length > MAX_CHARACTER_MESSAGE_CHARS
+      ) {
+        return null;
+      }
+      return { type: "character.draft", requestId: msg.requestId, description: msg.description };
+    case "character.save":
+      if (
+        !isRequestId(msg.requestId) ||
+        !msg.fields ||
+        typeof msg.fields !== "object" ||
+        (msg.characterId !== undefined && !isRequestId(msg.characterId))
+      ) {
+        return null;
+      }
+      return {
+        type: "character.save",
+        requestId: msg.requestId,
+        fields: msg.fields as Extract<ClientToGatewayMessage, { type: "character.save" }>["fields"],
+        ...(msg.characterId !== undefined ? { characterId: msg.characterId } : {}),
+      };
+    case "character.list":
+      if (!isRequestId(msg.requestId)) return null;
+      return { type: "character.list", requestId: msg.requestId };
     case "turn.start":
       if (
         typeof msg.turnId !== "string" ||
@@ -611,6 +798,8 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
 
 /** Ids the client makes up to match a reply to its request. */
 const MAX_REQUEST_ID_CHARS = 128;
+/** Far beyond the description box; only refuses abusive payloads. */
+const MAX_CHARACTER_MESSAGE_CHARS = 4000;
 
 function isRequestId(value: unknown): value is string {
   return (

@@ -1,7 +1,7 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isTtsSpeed, isVoiceId } from "@speechcoach/protocol";
-import { createClient, type User } from "@supabase/supabase-js";
+import type { User } from "@supabase/supabase-js";
 import type { AuthClient, AuthUser } from "./authClient";
+import { getSupabaseClient } from "./supabaseClient";
 
 function toAuthUser(user: User): AuthUser {
   return {
@@ -16,16 +16,8 @@ export function createSupabaseAuthClient(
   url: string | undefined = process.env.EXPO_PUBLIC_SUPABASE_URL,
   publishableKey: string | undefined = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
 ): AuthClient | null {
-  if (!url?.trim() || !publishableKey?.trim()) return null;
-
-  const supabase = createClient(url.trim(), publishableKey.trim(), {
-    auth: {
-      storage: AsyncStorage,
-      autoRefreshToken: true,
-      persistSession: true,
-      detectSessionInUrl: false,
-    },
-  });
+  const supabase = getSupabaseClient(url, publishableKey);
+  if (!supabase) return null;
 
   const requireUser = (user: User | null | undefined, error: unknown): AuthUser => {
     if (error || !user) throw error ?? new Error("No user returned");

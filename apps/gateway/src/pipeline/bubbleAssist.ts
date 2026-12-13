@@ -130,6 +130,7 @@ export const ASSIST_FAILURE_MESSAGES = {
   turnNotReady: "這句話還沒準備好，等這一輪說完再點一次看看。",
   noReplyToTranslate: "這一輪沒有夥伴的回覆可以翻譯喔。",
   rescueTurn: "這一句已經有英文建議可以參考囉，試著跟著說說看。",
+  nothingToRewrite: "這一輪是對方先開口，沒有你說的話可以改寫喔。",
   translationUnavailable: "翻譯暫時出不來，稍後再點一次看看。",
   rewriteUnavailable: "暫時想不到更道地的說法，稍後再點一次看看。",
   sessionBudgetReached: "這場對話的小幫手先休息一下，下一場再繼續喔。",
@@ -300,6 +301,12 @@ export function createBubbleAssist(options: CreateBubbleAssistOptions): BubbleAs
             ? ASSIST_FAILURE_MESSAGES.rescueTurn
             : ASSIST_FAILURE_MESSAGES.noReplyToTranslate,
         );
+        return;
+      }
+
+      if (kind === "rewrite" && turn.userText.trim().length === 0) {
+        // A character's opening line: the user has not said anything yet
+        fail(ASSIST_FAILURE_MESSAGES.nothingToRewrite);
         return;
       }
 

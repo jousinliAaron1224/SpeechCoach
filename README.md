@@ -38,6 +38,15 @@
 - **上限**：單一連線最多 120 次氣泡輔助的模型呼叫與 100 次收藏；收藏的句子與說明各 300 字以內。
 - `mock` 模式內建翻譯與改寫範例，可離線體驗。資料表、權限與 `merge_message_assist_cache` 函式定義在 `supabase/migrations/20261207120000_saved_expressions.sql`。
 
+## 角色與情境（閘道）
+
+訊息格式定義在 `packages/protocol/src/personas.ts`；角色資料由 `docs/personas/` 轉寫在 `apps/gateway/src/personas/`，改角色時兩邊與 `scenarios` 種子資料要一起改。
+
+- **`scenario.prepare`**：閘道依選擇與隨機種子請 LLM 生成本場細節與 4 欄前情提要（JSON），檢查並修補後回 `scenario.brief`；失敗回 `scenario.failed`（可直接顯示的中文）。生活角色從 24 人池抽一位，跳過最近 10 場（有資料庫時看 `sessions`，沒有時記在閘道記憶體）與 `excludeLifeCharacterIds`。
+- **`scenario.begin`**：開一場新的練習 session（清空對話紀錄），換上角色的 Prompt（難度對應 CEFR 上限、句長、阻力數量與打斷，每輪附 `<turn_state>` 與 `<turn_anchor>`）與口音對應的聲音，回 `scenario.started` 後角色先開口，開場白走一般的 `assistant.*` 串流，`turn.completed` 的 `userText` 為空字串。多人情境目前只用主角一個聲音，由主角轉述其他人的話。
+- **自訂角色**：`character.draft` 把一段描述轉成欄位（剔除人身攻擊、歧視、色情與冒充真實人物的要求），`character.save`／`character.list` 存取 `scenarios`（`is_custom = true`，只有本人看得到）；沒有資料庫時存在閘道記憶體。
+- 從不送角色訊息的連線維持原本的對話夥伴行為。`mock` 模式內建前情提要、自訂角色草稿與角色台詞範例。資料表、種子資料與權限定義在 `supabase/migrations/20261208090000_scenarios.sql`。
+
 ## 本機快速啟動
 
 1. 複製環境變數範本（未填入外部 API 金鑰時預設以 `AI_PROVIDER_MODE=mock` 啟動本機串流模擬模式，可直接體驗完整語音互動與播放流程；填入 Deepgram、Gemini/OpenAI 與 Inworld 金鑰並設為 `AI_PROVIDER_MODE=live` 即可切換真實串流模型）：

@@ -13,6 +13,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AccountController } from "../auth/createAccountController";
+import type { SavedExpressionsStore } from "../collection/savedExpressionsStore";
 import { voiceGenderOf } from "@speechcoach/protocol";
 import type { ConversationController } from "../session/createConversationController";
 import type { DisplayModeStore } from "../session/displayModeStore";
@@ -23,6 +24,7 @@ import {
   NoticeBanner,
   PlaybackActions,
 } from "../ui/conversation";
+import { useBubbleAssistExtras } from "../ui/conversation/useBubbleAssistExtras";
 import { DevTelemetryHud } from "../ui/dev";
 import { RescueSheet } from "../ui/rescue/RescueSheet";
 import { colors, sizes, spacing } from "../ui/theme";
@@ -36,9 +38,15 @@ export interface ConversationScreenProps {
   displayModeStore: DisplayModeStore;
   /** Shown only in the hidden developer panel. */
   gatewayUrl: string;
+  /** The character's name, shown in the top bar. */
+  title: string;
+  /** Ends this conversation and goes back to the character list. */
+  onExit: () => void;
+  /** The voice the character speaks with; picks the voice-only figure. */
+  characterVoiceId?: string | null;
+  /** "我的收藏", opened from the settings sheet; null without an account backend. */
+  savedExpressions?: SavedExpressionsStore | null;
 }
-
-const SCREEN_TITLE = "自由對話";
 
 // First-frame guesses, replaced as soon as the bar and the dock report their real
 // heights; they only keep the first paint from starting underneath them.
@@ -50,6 +58,10 @@ export function ConversationScreen({
   account,
   displayModeStore,
   gatewayUrl,
+  title,
+  onExit,
+  characterVoiceId,
+  savedExpressions = null,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const state = useSyncExternalStore(
@@ -63,6 +75,8 @@ export function ConversationScreen({
     displayModeStore.getState,
     displayModeStore.getState,
   );
+
+  const renderBubbleExtras = useBubbleAssistExtras(controller, state.bubbleAssist);
 
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [devPanelVisible, setDevPanelVisible] = useState(false);
@@ -111,7 +125,7 @@ export function ConversationScreen({
 
       {displayMode === "voiceOnly" ? (
         <AvatarStage
-          gender={voiceGenderOf(state.voiceId)}
+          gender={voiceGenderOf(characterVoiceId ?? state.voiceId)}
           phase={state.phase}
           topPadding={topBarHeight + noticeHeight}
           bottomPadding={dockHeight + sizes.minTouchTarget}
@@ -128,6 +142,7 @@ export function ConversationScreen({
           onSelectTtsSpeed={controller.setTtsSpeed}
           topPadding={topBarHeight + noticeHeight}
           bottomPadding={listBottomPadding}
+          renderBubbleExtras={renderBubbleExtras}
         />
       )}
 
@@ -145,7 +160,8 @@ export function ConversationScreen({
       ) : null}
 
       <ConversationTopBar
-        title={SCREEN_TITLE}
+        title={title}
+        onBack={onExit}
         topInset={insets.top}
         chineseRescueEnabled={state.chineseRescueEnabled}
         onToggleChineseRescue={controller.setChineseRescueEnabled}
@@ -208,6 +224,7 @@ export function ConversationScreen({
         onClose={closeSettings}
         controller={controller}
         account={account}
+        savedExpressions={savedExpressions}
       />
     </View>
   );

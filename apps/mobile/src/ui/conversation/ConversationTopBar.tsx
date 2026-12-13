@@ -39,8 +39,10 @@ import { SoftPressable } from "./SoftPressable";
 import { useFadeProgress } from "./useFadeProgress";
 
 export interface ConversationTopBarProps {
-  /** Scenario or app title shown on the left. */
+  /** The character's name, shown on the left. */
   title: string;
+  /** Shows a back button before the title (back to the character list). */
+  onBack?: () => void;
   /** Safe-area inset at the top of the screen (status bar, Dynamic Island). */
   topInset: number;
   chineseRescueEnabled: boolean;
@@ -71,6 +73,7 @@ const BLUR_TINT_OPACITY = 0.5;
  */
 export function ConversationTopBar({
   title,
+  onBack,
   topInset,
   chineseRescueEnabled,
   onToggleChineseRescue,
@@ -99,7 +102,23 @@ export function ConversationTopBar({
       <View
         style={[styles.capsule, material !== "glass" && styles.capsuleLift]}
       >
-        <BarSurface material={material}>
+        <BarSurface material={material} hasLeadingButton={onBack !== undefined}>
+          {onBack ? (
+            <SoftPressable
+              accessibilityRole="button"
+              accessibilityLabel="回到角色列表"
+              onPress={onBack}
+              style={styles.touchTarget}
+            >
+              <View style={styles.iconButton}>
+                <Ionicons
+                  name="chevron-back"
+                  size={ICON_SIZE}
+                  color={colors.inkPrimary}
+                />
+              </View>
+            </SoftPressable>
+          ) : null}
           {/*
             The title doubles as the hidden entrance to the developer panel, so it must
             not look or announce itself as a control: no press feedback, header role,
@@ -224,21 +243,25 @@ function ChineseRescueToggle({
 
 function BarSurface({
   material,
+  hasLeadingButton,
   children,
 }: {
   material: BarMaterial;
+  /** A button sits at the left end, so the surface needs no extra inset there. */
+  hasLeadingButton: boolean;
   children: React.ReactNode;
 }) {
+  const surface = [styles.surface, hasLeadingButton && styles.surfaceLeadingButton];
   if (material === "glass") {
     return (
-      <GlassView glassEffectStyle="regular" style={styles.surface}>
+      <GlassView glassEffectStyle="regular" style={surface}>
         {children}
       </GlassView>
     );
   }
   if (material === "blur") {
     return (
-      <View style={[styles.surface, styles.surfaceClip]}>
+      <View style={[surface, styles.surfaceClip]}>
         <BlurView
           tint="light"
           intensity={BLUR_INTENSITY}
@@ -252,7 +275,7 @@ function BarSurface({
   return (
     <View
       style={[
-        styles.surface,
+        surface,
         material === "solid" ? styles.surfaceSolid : styles.surfaceOverlay,
       ]}
     >
@@ -329,6 +352,9 @@ const styles = StyleSheet.create({
     paddingRight: spacing.xs,
     paddingVertical: spacing.xxs,
     gap: spacing.xs,
+  },
+  surfaceLeadingButton: {
+    paddingLeft: spacing.xs,
   },
   surfaceClip: {
     overflow: "hidden",

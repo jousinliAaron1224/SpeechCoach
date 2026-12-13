@@ -8,12 +8,14 @@ import {
   createFixedWindowRateLimiter,
   type GatewayGuardrails,
 } from "../../src/guardrails.js";
+import { createMemoryScenarioStore } from "../../src/persistence/memoryScenarioStore.js";
 import type {
   AuthenticatedUser,
   GatewayPersistence,
   NewSavedExpression,
   RecordedTurn,
   SavedExpressionAudio,
+  SessionScenarioRecord,
   SessionStore,
   SessionTelemetry,
 } from "../../src/persistence/types.js";
@@ -39,7 +41,15 @@ export interface FakeSavedExpressionRow extends NewSavedExpression {
 
 /** In-memory stand-in for the Supabase adapter, with switches to make storage fail. */
 export function createFakePersistence(users: Record<string, AuthenticatedUser>) {
-  const startedSessions: Array<{ userId: string; chineseRescueEnabled: boolean }> = [];
+  const startedSessions: Array<{
+    userId: string;
+    chineseRescueEnabled: boolean;
+    scenario?: SessionScenarioRecord;
+  }> = [];
+  // Custom characters behave like the in-memory store; recent daily-life characters come
+  // from the recorded sessions, as they do from the sessions table.
+  const customCharacters = createMemoryScenarioStore();
+  let failScenarioStore = false;
   const recordedTurns: RecordedTurn[] = [];
   const completedSessions: Array<{ sessionId: string; telemetry: SessionTelemetry }> = [];
   const assistCacheWrites: Array<Parameters<SessionStore["mergeAssistCache"]>[0]> = [];
@@ -47,6 +57,28 @@ export function createFakePersistence(users: Record<string, AuthenticatedUser>) 
   let failWrites = false;
   let failAudioUploads = false;
   const persistence: GatewayPersistence = {
+    scenarios: {
+      async listRecentLifeCharacterIds(userId, limit) {
+        if (failScenarioStore) throw new Error("database unavailable");
+        return startedSessions
+          .filter((s) => s.userId === userId && s.scenario?.personaId === "daily_life")
+          .map((s) => s.scenario!.scenarioKey!)
+          .reverse()
+          .slice(0, limit);
+      },
+      async listCustomCharacters(userId) {
+        if (failScenarioStore) throw new Error("database unavailable");
+        return customCharacters.listCustomCharacters(userId);
+      },
+      async getCustomCharacter(userId, characterId) {
+        if (failScenarioStore) throw new Error("database unavailable");
+        return customCharacters.getCustomCharacter(userId, characterId);
+      },
+      async saveCustomCharacter(input) {
+        if (failScenarioStore) throw new Error("database unavailable");
+        return customCharacters.saveCustomCharacter(input);
+      },
+    },
     auth: {
       async verifyAccessToken(token) {
         return users[token] ?? null;
@@ -116,6 +148,9 @@ export function createFakePersistence(users: Record<string, AuthenticatedUser>) 
     setFailAudioUploads(value: boolean) {
       failAudioUploads = value;
     },
+    setFailScenarioStore(value: boolean) {
+      failScenarioStore = value;
+    },
   };
 }
 
@@ -139,12 +174,16 @@ export function createClient(options: {
   guardrails?: GatewayGuardrails;
   transcripts?: string[];
   deviceKey?: string;
+  scenarioRandom?: () => number;
+  localScenarios?: ReturnType<typeof createMemoryScenarioStore>;
   llm?: (input: LlmStreamInput) => AsyncIterable<string> | undefined;
   tts?: (input: TtsSynthesizeInput) => AsyncIterable<TtsAudioChunk> | undefined;
 }) {
   const transcripts = [...(options.transcripts ?? [])];
   const received: GatewayToClientEvent[] = [];
-  const llmCalls: Array<Pick<LlmStreamInput, "systemPrompt" | "messages">> = [];
+  const llmCalls: Array<
+    Pick<LlmStreamInput, "systemPrompt" | "messages" | "responseFormat">
+  > = [];
   const ttsInputs: TtsSynthesizeInput[] = [];
   const waiters = new Set<() => void>();
   let connectionClosed = false;
@@ -167,6 +206,7 @@ export function createClient(options: {
         llmCalls.push({
           systemPrompt: input.systemPrompt,
           messages: [...input.messages],
+          ...(input.responseFormat ? { responseFormat: input.responseFormat } : {}),
         });
         const scripted = options.llm?.(input);
         if (scripted) {
@@ -202,6 +242,8 @@ export function createClient(options: {
     persistence: options.persistence,
     guardrails: options.guardrails,
     deviceKey: options.deviceKey,
+    scenarioRandom: options.scenarioRandom,
+    localScenarios: options.localScenarios,
     send(serialized) {
       received.push(JSON.parse(serialized) as GatewayToClientEvent);
       for (const wake of [...waiters]) wake();

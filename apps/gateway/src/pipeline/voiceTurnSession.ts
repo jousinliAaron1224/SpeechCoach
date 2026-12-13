@@ -46,6 +46,21 @@ export const DEFAULT_SESSION_SOFT_LIMIT: SessionSoftLimit = {
 const SOFT_LIMIT_MESSAGE =
   "這場已經聊得很充實了，想休息的話隨時可以停下來。";
 
+/**
+ * The prompt of a character conversation (Ticket 06). Built per reply so a turn anchor
+ * can be appended every time.
+ */
+export interface ConversationPrompt {
+  /** Sent as the user message of the opening line; never shown or stored. */
+  openingCue: string;
+  systemPromptFor(context: {
+    /** 1 for the opening line, then one more for every reply. */
+    turnNumber: number;
+    /** What the learner just said; null for the opening line. */
+    userText: string | null;
+  }): string;
+}
+
 export interface CreateVoiceTurnSessionOptions {
   providers: VoiceProviders;
   onEvent: (event: GatewayToClientEvent) => void;
@@ -72,6 +87,16 @@ export interface VoiceTurnSession {
   setVoiceOutput(change: VoiceOutputOptions): void;
   /** The voice and speaking rate currently in effect. */
   getVoiceOutput(): VoiceOutputOptions | undefined;
+  /**
+   * Starts a new conversation: the turn in progress and the history are dropped, and
+   * every reply from now on uses `prompt` (null goes back to the default partner).
+   */
+  resetConversation(prompt: ConversationPrompt | null): void;
+  /**
+   * The AI speaks first with an empty user text, through the normal assistant stream
+   * (`assistant.text.delta`, `assistant.audio.chunk`, `turn.completed`).
+   */
+  speakOpening(input: { turnId: string }): Promise<void>;
   auditionRescueSuggestion(input: {
     requestId: string;
     turnId: string;
@@ -104,6 +129,9 @@ export function createVoiceTurnSession(
   } = options;
 
   const history: ConversationMessage[] = [];
+  let conversationPrompt: ConversationPrompt | null = null;
+  /** Replies the AI has given in this conversation, the opening line included. */
+  let assistantReplyCount = 0;
   let activeTurn: ActiveTurnState | null = null;
   let voice: VoiceOutputOptions | undefined = options.voice;
   let chineseRescueEnabled = options.chineseRescueEnabled ?? false;
@@ -113,6 +141,13 @@ export function createVoiceTurnSession(
   let completedTurnCount = 0;
   let firstTurnStartedAt: number | null = null;
   let softLimitNotified = false;
+  let opening: { turnId: string; abortController: AbortController; done: Promise<void> } | null =
+    null;
+
+  const systemPromptFor = (userText: string | null) =>
+    conversationPrompt
+      ? conversationPrompt.systemPromptFor({ turnNumber: assistantReplyCount + 1, userText })
+      : systemPrompt;
 
   const notifySoftLimitIfReached = () => {
     if (softLimitNotified || firstTurnStartedAt === null) return;
@@ -139,6 +174,11 @@ export function createVoiceTurnSession(
     activeTurn = null;
   };
 
+  const abortOpening = () => {
+    opening?.abortController.abort();
+    opening = null;
+  };
+
   const emitRecoverableFailure = (
     turnId: string,
     code: "STT_FAILED" | "LLM_FAILED" | "TTS_FAILED",
@@ -152,6 +192,198 @@ export function createVoiceTurnSession(
       message: USER_FACING_ERROR_MESSAGES[code],
       recoverable: true,
     });
+  };
+
+  type ReplyOutcome =
+    | {
+        status: "completed";
+        assistantText: string;
+        llmFirstTokenAt: number | null;
+        llmFirstSentenceAt: number | null;
+        ttsFirstAudioAt: number | null;
+      }
+    | { status: "aborted" }
+    | { status: "failed"; code: "LLM_FAILED" | "TTS_FAILED"; error: unknown };
+
+  /** Streams one AI reply as text deltas and sentence-by-sentence audio. */
+  const streamAssistantReply = async (input: {
+    turnId: string;
+    systemPrompt: string;
+    messages: ConversationMessage[];
+    abortController: AbortController;
+  }): Promise<ReplyOutcome> => {
+    const { turnId, abortController } = input;
+    const chunker = new SentenceChunker();
+    let assistantSnapshot = "";
+    let llmFirstTokenAt: number | null = null;
+    let llmFirstSentenceAt: number | null = null;
+    let ttsFirstAudioAt: number | null = null;
+
+    interface QueuedSentenceTts {
+      index: number;
+      text: string;
+      iterator: AsyncIterator<{ pcmBytes: Uint8Array; sampleRateHz: number }>;
+      firstResultPromise: Promise<IteratorResult<{ pcmBytes: Uint8Array; sampleRateHz: number }>>;
+    }
+
+    const sentenceQueue: QueuedSentenceTts[] = [];
+    let nextSentenceIndex = 0;
+    let notifySentenceQueued: (() => void) | null = null;
+    let llmFinished = false;
+    let failure: {
+      code: "LLM_FAILED" | "TTS_FAILED";
+      error: unknown;
+    } | null = null;
+
+    const wakeTtsQueue = () => {
+      const wake = notifySentenceQueued;
+      if (wake) {
+        notifySentenceQueued = null;
+        wake();
+      }
+    };
+
+    const recordFailure = (
+      code: "LLM_FAILED" | "TTS_FAILED",
+      error: unknown,
+    ) => {
+      if (failure !== null) return;
+      failure = { code, error };
+      abortController.abort();
+    };
+
+    const enqueueSentence = (sentenceText: string) => {
+      if (llmFirstSentenceAt === null) {
+        llmFirstSentenceAt = now();
+      }
+      const index = nextSentenceIndex;
+      nextSentenceIndex += 1;
+      const stream = providers.tts.synthesizeStream({
+        text: sentenceText,
+        voice,
+        signal: abortController.signal,
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      const firstResultPromise = iterator.next();
+      firstResultPromise.catch(() => {});
+      sentenceQueue.push({ index, text: sentenceText, iterator, firstResultPromise });
+      wakeTtsQueue();
+    };
+
+    const emitAudioChunk = (
+      sentenceIndex: number,
+      chunkIndex: number,
+      sentenceText: string,
+      audioChunk: { pcmBytes: Uint8Array; sampleRateHz: number },
+    ) => {
+      if (ttsFirstAudioAt === null) {
+        ttsFirstAudioAt = now();
+      }
+      onEvent({
+        type: "assistant.audio.chunk",
+        turnId,
+        sentenceIndex,
+        chunkIndex,
+        pcmBase64: Buffer.from(audioChunk.pcmBytes).toString("base64"),
+        sampleRateHz: audioChunk.sampleRateHz,
+        text: sentenceText,
+      });
+    };
+
+    const drainTtsTask = (async () => {
+      try {
+        let cursor = 0;
+        while (!abortController.signal.aborted) {
+          if (cursor < sentenceQueue.length) {
+            const item = sentenceQueue[cursor]!;
+            cursor += 1;
+            let chunkIndex = 0;
+            const first = await item.firstResultPromise;
+            if (!first.done && !abortController.signal.aborted) {
+              emitAudioChunk(item.index, chunkIndex, item.text, first.value);
+              chunkIndex += 1;
+              while (!abortController.signal.aborted) {
+                const next = await item.iterator.next();
+                if (next.done) break;
+                emitAudioChunk(item.index, chunkIndex, item.text, next.value);
+                chunkIndex += 1;
+              }
+            }
+            continue;
+          }
+          if (llmFinished) {
+            break;
+          }
+          await new Promise<void>((resolve) => {
+            notifySentenceQueued = resolve;
+          });
+          notifySentenceQueued = null;
+        }
+      } catch (err) {
+        recordFailure("TTS_FAILED", err);
+      }
+    })();
+
+    try {
+      for await (const delta of providers.llm.streamReply({
+        systemPrompt: input.systemPrompt,
+        messages: input.messages,
+        signal: abortController.signal,
+      })) {
+        if (abortController.signal.aborted) break;
+        if (delta.length === 0) continue;
+        if (llmFirstTokenAt === null) {
+          llmFirstTokenAt = now();
+        }
+        assistantSnapshot += delta;
+        onEvent({
+          type: "assistant.text.delta",
+          turnId,
+          delta,
+          snapshot: assistantSnapshot,
+        });
+
+        for (const sentence of chunker.push(delta)) {
+          enqueueSentence(sentence);
+        }
+      }
+
+      if (!abortController.signal.aborted) {
+        const trailingSentence = chunker.flush();
+        if (trailingSentence !== null) {
+          enqueueSentence(trailingSentence);
+        }
+      }
+    } catch (err) {
+      recordFailure("LLM_FAILED", err);
+    } finally {
+      llmFinished = true;
+      wakeTtsQueue();
+    }
+
+    await drainTtsTask;
+
+    if (abortController.signal.aborted && failure === null) {
+      await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
+      return { status: "aborted" };
+    }
+
+    if (failure !== null) {
+      await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
+      const failedState = failure as {
+        code: "LLM_FAILED" | "TTS_FAILED";
+        error: unknown;
+      };
+      return { status: "failed", code: failedState.code, error: failedState.error };
+    }
+
+    return {
+      status: "completed",
+      assistantText: assistantSnapshot.trim(),
+      llmFirstTokenAt,
+      llmFirstSentenceAt,
+      ttsFirstAudioAt,
+    };
   };
 
   return {
@@ -240,6 +472,13 @@ export function createVoiceTurnSession(
         sttFinalizeMs,
       });
 
+      // The character's opening line belongs before the user's first answer
+      if (opening) await opening.done;
+      if (turn.abortController.signal.aborted) {
+        if (activeTurn?.turnId === turnId) activeTurn = null;
+        return;
+      }
+
       const candidateHistory: ConversationMessage[] = [
         ...history,
         { role: "user", content: userText },
@@ -294,184 +533,33 @@ export function createVoiceTurnSession(
         return;
       }
 
-      const chunker = new SentenceChunker();
-      let assistantSnapshot = "";
-      let llmFirstTokenAt: number | null = null;
-      let llmFirstSentenceAt: number | null = null;
-      let ttsFirstAudioAt: number | null = null;
-
-      interface QueuedSentenceTts {
-        index: number;
-        text: string;
-        iterator: AsyncIterator<{ pcmBytes: Uint8Array; sampleRateHz: number }>;
-        firstResultPromise: Promise<IteratorResult<{ pcmBytes: Uint8Array; sampleRateHz: number }>>;
-      }
-
-      const sentenceQueue: QueuedSentenceTts[] = [];
-      let nextSentenceIndex = 0;
-      let notifySentenceQueued: (() => void) | null = null;
-      let llmFinished = false;
-      let failure: {
-        code: "LLM_FAILED" | "TTS_FAILED";
-        error: unknown;
-      } | null = null;
-
-      const wakeTtsQueue = () => {
-        const wake = notifySentenceQueued;
-        if (wake) {
-          notifySentenceQueued = null;
-          wake();
-        }
-      };
-
-      const recordFailure = (
-        code: "LLM_FAILED" | "TTS_FAILED",
-        error: unknown,
-      ) => {
-        if (failure !== null) return;
-        failure = { code, error };
-        turn.abortController.abort();
-      };
-
-      const enqueueSentence = (sentenceText: string) => {
-        if (llmFirstSentenceAt === null) {
-          llmFirstSentenceAt = now();
-        }
-        const index = nextSentenceIndex;
-        nextSentenceIndex += 1;
-        const stream = providers.tts.synthesizeStream({
-          text: sentenceText,
-          voice,
-          signal: turn.abortController.signal,
-        });
-        const iterator = stream[Symbol.asyncIterator]();
-        const firstResultPromise = iterator.next();
-        firstResultPromise.catch(() => {});
-        sentenceQueue.push({ index, text: sentenceText, iterator, firstResultPromise });
-        wakeTtsQueue();
-      };
-
-      const emitAudioChunk = (
-        sentenceIndex: number,
-        chunkIndex: number,
-        sentenceText: string,
-        audioChunk: { pcmBytes: Uint8Array; sampleRateHz: number },
-      ) => {
-        if (ttsFirstAudioAt === null) {
-          ttsFirstAudioAt = now();
-        }
-        onEvent({
-          type: "assistant.audio.chunk",
-          turnId,
-          sentenceIndex,
-          chunkIndex,
-          pcmBase64: Buffer.from(audioChunk.pcmBytes).toString("base64"),
-          sampleRateHz: audioChunk.sampleRateHz,
-          text: sentenceText,
-        });
-      };
-
-      const drainTtsTask = (async () => {
-        try {
-          let cursor = 0;
-          while (!turn.abortController.signal.aborted) {
-            if (cursor < sentenceQueue.length) {
-              const item = sentenceQueue[cursor]!;
-              cursor += 1;
-              let chunkIndex = 0;
-              const first = await item.firstResultPromise;
-              if (!first.done && !turn.abortController.signal.aborted) {
-                emitAudioChunk(item.index, chunkIndex, item.text, first.value);
-                chunkIndex += 1;
-                while (!turn.abortController.signal.aborted) {
-                  const next = await item.iterator.next();
-                  if (next.done) break;
-                  emitAudioChunk(item.index, chunkIndex, item.text, next.value);
-                  chunkIndex += 1;
-                }
-              }
-              continue;
-            }
-            if (llmFinished) {
-              break;
-            }
-            await new Promise<void>((resolve) => {
-              notifySentenceQueued = resolve;
-            });
-            notifySentenceQueued = null;
-          }
-        } catch (err) {
-          recordFailure("TTS_FAILED", err);
-        }
-      })();
-
-      try {
-        for await (const delta of providers.llm.streamReply({
-          systemPrompt,
-          messages: candidateHistory,
-          signal: turn.abortController.signal,
-        })) {
-          if (turn.abortController.signal.aborted) break;
-          if (delta.length === 0) continue;
-          if (llmFirstTokenAt === null) {
-            llmFirstTokenAt = now();
-          }
-          assistantSnapshot += delta;
-          onEvent({
-            type: "assistant.text.delta",
-            turnId,
-            delta,
-            snapshot: assistantSnapshot,
-          });
-
-          for (const sentence of chunker.push(delta)) {
-            enqueueSentence(sentence);
-          }
-        }
-
-        if (!turn.abortController.signal.aborted) {
-          const trailingSentence = chunker.flush();
-          if (trailingSentence !== null) {
-            enqueueSentence(trailingSentence);
-          }
-        }
-      } catch (err) {
-        recordFailure("LLM_FAILED", err);
-      } finally {
-        llmFinished = true;
-        wakeTtsQueue();
-      }
-
-      await drainTtsTask;
+      const outcome = await streamAssistantReply({
+        turnId,
+        systemPrompt: systemPromptFor(userText),
+        messages: candidateHistory,
+        abortController: turn.abortController,
+      });
 
       if (activeTurn?.turnId === turnId) {
         activeTurn = null;
       }
 
-      if (turn.abortController.signal.aborted && failure === null) {
-        await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
+      if (outcome.status === "aborted") return;
+      if (outcome.status === "failed") {
+        emitRecoverableFailure(turnId, outcome.code, outcome.error);
         return;
       }
 
-      if (failure !== null) {
-        await Promise.allSettled(sentenceQueue.map((q) => q.iterator.return?.()));
-        const failedState = failure as {
-          code: "LLM_FAILED" | "TTS_FAILED";
-          error: unknown;
-        };
-        emitRecoverableFailure(turnId, failedState.code, failedState.error);
-        return;
-      }
-
-      const assistantText = assistantSnapshot.trim();
+      const { assistantText } = outcome;
       history.push(
         { role: "user", content: userText },
         { role: "assistant", content: assistantText },
       );
+      assistantReplyCount += 1;
 
-      const effectiveFirstTokenAt = llmFirstTokenAt ?? sttFinishedAt;
-      const effectiveFirstSentenceAt = llmFirstSentenceAt ?? effectiveFirstTokenAt;
-      const effectiveFirstAudioAt = ttsFirstAudioAt ?? effectiveFirstSentenceAt;
+      const effectiveFirstTokenAt = outcome.llmFirstTokenAt ?? sttFinishedAt;
+      const effectiveFirstSentenceAt = outcome.llmFirstSentenceAt ?? effectiveFirstTokenAt;
+      const effectiveFirstAudioAt = outcome.ttsFirstAudioAt ?? effectiveFirstSentenceAt;
 
       onEvent({
         type: "turn.completed",
@@ -492,6 +580,10 @@ export function createVoiceTurnSession(
     },
 
     cancelTurn(turnId) {
+      if (opening?.turnId === turnId) {
+        abortOpening();
+        return;
+      }
       if (!activeTurn || activeTurn.turnId !== turnId) return;
       teardownActiveTurn();
     },
@@ -512,6 +604,71 @@ export function createVoiceTurnSession(
 
     getVoiceOutput() {
       return voice;
+    },
+
+    resetConversation(prompt) {
+      teardownActiveTurn();
+      stopAudition();
+      abortOpening();
+      history.length = 0;
+      conversationPrompt = prompt;
+      assistantReplyCount = 0;
+      latestRescueTurn = null;
+      completedTurnCount = 0;
+      firstTurnStartedAt = null;
+      softLimitNotified = false;
+    },
+
+    async speakOpening({ turnId }) {
+      abortOpening();
+      const abortController = new AbortController();
+      let finish: () => void = () => {};
+      const done = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const current = { turnId, abortController, done };
+      opening = current;
+      const cue = conversationPrompt?.openingCue ?? "[Start the conversation.]";
+      const startedAt = now();
+      try {
+        const outcome = await streamAssistantReply({
+          turnId,
+          systemPrompt: systemPromptFor(null),
+          messages: [...history, { role: "user", content: cue }],
+          abortController,
+        });
+        if (outcome.status === "aborted") return;
+        if (outcome.status === "failed") {
+          emitRecoverableFailure(turnId, outcome.code, outcome.error);
+          return;
+        }
+        const { assistantText } = outcome;
+        // The cue stays in the history so the model sees a well-formed conversation
+        history.push(
+          { role: "user", content: cue },
+          { role: "assistant", content: assistantText },
+        );
+        assistantReplyCount += 1;
+        const firstTokenAt = outcome.llmFirstTokenAt ?? startedAt;
+        const firstSentenceAt = outcome.llmFirstSentenceAt ?? firstTokenAt;
+        const firstAudioAt = outcome.ttsFirstAudioAt ?? firstSentenceAt;
+        onEvent({
+          type: "turn.completed",
+          turnId,
+          userText: "",
+          assistantText,
+          metrics: {
+            sttFinalizeMs: 0,
+            llmFirstTokenMs: Math.max(0, Math.round(firstTokenAt - startedAt)),
+            llmFirstSentenceMs: Math.max(0, Math.round(firstSentenceAt - startedAt)),
+            ttsFirstAudioMs: Math.max(0, Math.round(firstAudioAt - firstSentenceAt)),
+            gatewayTtfaMs: Math.max(0, Math.round(firstAudioAt - startedAt)),
+          },
+        });
+      } finally {
+        if (opening === current) opening = null;
+        finish();
+      }
     },
 
     async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {
@@ -591,6 +748,7 @@ export function createVoiceTurnSession(
     async close() {
       teardownActiveTurn();
       stopAudition();
+      abortOpening();
     },
   };
 }
