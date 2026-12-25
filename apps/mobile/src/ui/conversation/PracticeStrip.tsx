@@ -1,6 +1,6 @@
 /**
- * A slim row under the top bar for the podcast coach: the 今日筆記 drawer, and during the
- * unscripted takeaway how long the user has been speaking. Closed by default.
+ * A slim row under the top bar for the podcast coach: the 今日筆記 drawer, and a timer during
+ * the opening brainstorm and while the user gives the takeaway. Closed by default.
  */
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useEffect, useState } from "react";
@@ -12,7 +12,11 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { colors, elevation, iconSizes, radii, sizes, spacing, typography } from "../theme";
-import { SUMMARY_TARGET_SECONDS, formatElapsed } from "./conversationLogic";
+import {
+  BRAINSTORM_TARGET_SECONDS,
+  SUMMARY_TARGET_SECONDS,
+  formatElapsed,
+} from "./conversationLogic";
 import { ExpandableArea } from "./ExpandableArea";
 import { NoteList } from "./NoteList";
 import { SoftPressable } from "./SoftPressable";
@@ -24,12 +28,20 @@ export interface PracticeStripProps {
   notes: readonly string[];
   /** Distance from the top of the screen (the top bar's height). */
   topOffset: number;
+  /** The opening brainstorm is under way. */
+  brainstorm: boolean;
   /** The unscripted takeaway is under way. */
   takeaway: boolean;
   recording: boolean;
 }
 
-export function PracticeStrip({ notes, topOffset, takeaway, recording }: PracticeStripProps) {
+export function PracticeStrip({
+  notes,
+  topOffset,
+  brainstorm,
+  takeaway,
+  recording,
+}: PracticeStripProps) {
   const { height: windowHeight } = useWindowDimensions();
   const [open, setOpen] = useState(false);
 
@@ -59,7 +71,16 @@ export function PracticeStrip({ notes, topOffset, takeaway, recording }: Practic
             </View>
           </SoftPressable>
         ) : null}
-        {takeaway ? <TakeawayTimer running={recording} /> : null}
+        {takeaway ? (
+          <PhaseTimer key="takeaway" running={recording} targetSeconds={SUMMARY_TARGET_SECONDS} />
+        ) : brainstorm ? (
+          <PhaseTimer
+            key="brainstorm"
+            label="腦力激盪"
+            running
+            targetSeconds={BRAINSTORM_TARGET_SECONDS}
+          />
+        ) : null}
       </View>
       <ExpandableArea expanded={open}>
         <View style={styles.drawer}>
@@ -75,7 +96,15 @@ export function PracticeStrip({ notes, topOffset, takeaway, recording }: Practic
   );
 }
 
-function TakeawayTimer({ running }: { running: boolean }) {
+function PhaseTimer({
+  label,
+  running,
+  targetSeconds,
+}: {
+  label?: string;
+  running: boolean;
+  targetSeconds: number;
+}) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -90,8 +119,9 @@ function TakeawayTimer({ running }: { running: boolean }) {
 
   return (
     <View accessibilityRole="timer" style={styles.pill}>
+      {label ? <Text style={styles.label}>{label}</Text> : null}
       <Text style={styles.timer}>
-        {formatElapsed(seconds)} / {formatElapsed(SUMMARY_TARGET_SECONDS)}
+        {formatElapsed(seconds)} / {formatElapsed(targetSeconds)}
       </Text>
     </View>
   );

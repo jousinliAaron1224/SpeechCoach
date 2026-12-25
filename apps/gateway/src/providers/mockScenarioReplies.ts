@@ -149,9 +149,18 @@ function mockDebrief(requestText: string): string {
       chinese_note: index === 0 ? "先講結論，聽的人馬上抓到重點" : "用一個對比把主張講清楚",
       register: "casual",
     }));
+  // The learner's own lines, so the outline is grounded here too
+  const lines = said
+    .filter((line) => !/\p{Script=Han}/u.test(line) && line.split(/\s+/).length >= 6)
+    .map((line) => ({ text: line, said: line }));
+  const example = lines.slice(1).find((line) => /for example|for instance/i.test(line.text));
   return JSON.stringify({
     strength: "你先說出自己的看法，再補上理由，聽的人很容易跟上。",
     upgrades,
+    outline: lines.slice(0, 4).map((line, index) => ({
+      part: index === 0 ? "main_point" : line === example ? "example" : "reason",
+      ...line,
+    })),
   });
 }
 

@@ -110,11 +110,26 @@ export interface DebriefUpgrade {
   register: ExpressionRegister;
 }
 
+/** The user's own thinking put in order, in plain spoken English. */
+export interface SpeakingOutline {
+  mainPoint: string;
+  reasons: string[];
+  /** Empty when the user gave none. */
+  examples: string[];
+  /** Empty when the user never landed one. */
+  conclusion: string;
+}
+
+/** A podcast discussion opens with a brainstorm, until the user has a view to develop. */
+export type SessionPhase = "brainstorm" | "discussion";
+
 export interface SessionDebrief {
   /** One thing the user expressed clearly, in Traditional Chinese. */
   strength: string;
   /** At most `MAX_DEBRIEF_UPGRADES`; empty when nothing is worth changing. */
   upgrades: DebriefUpgrade[];
+  /** Left out when the user said too little to have a main point. */
+  outline?: SpeakingOutline;
 }
 
 export const MAX_DEBRIEF_UPGRADES = 2;
@@ -295,6 +310,11 @@ export type GatewayToClientEvent =
       requestId: string;
       /** Friendly Traditional Chinese message, safe to show as is. */
       message: string;
+    }
+  | {
+      /** Podcast coach: sent when the conversation begins and when it moves on. */
+      type: "session.phase";
+      phase: SessionPhase;
     }
   | {
       /** The coach's one-line invitation follows as a normal assistant stream. */

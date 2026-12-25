@@ -12,6 +12,7 @@ import type {
   RewriteSuggestion,
   ServerTurnMetrics,
   SessionDebrief,
+  SessionPhase,
   VoiceErrorCode,
 } from "@speechcoach/protocol";
 import {
@@ -96,6 +97,8 @@ export interface ConversationViewState {
   isReplayingLastReply: boolean;
   /** Translations, better ways to say it and saves of tapped bubbles (see bubbleAssistModel). */
   bubbleAssist: BubbleAssistState;
+  /** Podcast coach: which stretch of the discussion this is; null with other characters. */
+  sessionPhase: SessionPhase | null;
   summaryPhase: SummaryPhase;
   /** The coach's look back; null until the user asks for it. */
   debrief: DebriefViewState | null;
@@ -324,6 +327,7 @@ interface InternalCoreState {
   canReplayLastReply: boolean;
   isReplayingLastReply: boolean;
   bubbleAssist: BubbleAssistState;
+  sessionPhase: SessionPhase | null;
   summaryPhase: SummaryPhase;
   debrief: DebriefViewState | null;
 }
@@ -399,6 +403,7 @@ export function createConversationController(
     canReplayLastReply: false,
     isReplayingLastReply: false,
     bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
+    sessionPhase: null,
     summaryPhase: "off",
     debrief: null,
   };
@@ -845,6 +850,7 @@ export function createConversationController(
         bannerMessage: null,
         phase: "idle",
         bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
+        sessionPhase: null,
         summaryPhase: "off",
         debrief: null,
         ...patch,
@@ -1012,6 +1018,10 @@ export function createConversationController(
           updateCore({ phase: "idle" });
         }
         if (takeawayGiven && core.summaryPhase === "active") askForDebrief();
+        break;
+      }
+      case "session.phase": {
+        updateCore({ sessionPhase: event.phase });
         break;
       }
       case "session.summary_ready": {
@@ -1530,6 +1540,7 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     canReplayLastReply: core.canReplayLastReply,
     isReplayingLastReply: core.isReplayingLastReply,
     bubbleAssist: core.bubbleAssist,
+    sessionPhase: core.sessionPhase,
     summaryPhase: core.summaryPhase,
     debrief: core.debrief,
   };

@@ -1,6 +1,6 @@
 # 16: Podcast & Material Discussion Coach (Notes-Driven Guided Speaking)
 
-**Status:** in-progress (Sections 1–6 done in code: typecheck, unit tests, the full flow in mock mode in a browser, and live-LLM prompt spot-checks pass. Section 7 not started. The migration is not applied to the live Supabase project, the gateway is not deployed, and live STT / TTS and the iPhone app have not been tried)  
+**Status:** done in code, pending rollout and a device check (typecheck, unit tests, a browser walkthrough with a scripted microphone, and live-LLM prompt spot-checks pass; the migration is not applied to the live Supabase project, the gateway is not deployed, and live STT / TTS and the iPhone app have not been tried)  
 **Blocked by:** `04-bubble-assist-saved-expressions.md`, `06-scenarios-custom-roleplay.md`  
 **Target Modules:** `packages/protocol`, `apps/gateway`, `apps/mobile`, `supabase/migrations`  
 **Addendum:** Section 7 adds the opening Brainstorm phase and the structured Speaking Outline. It extends Sections 2–6 and overrides none of them.
@@ -295,9 +295,9 @@ Rules:
 
 ### 7.8 Additional Acceptance Criteria
 
-- [ ] `packages/protocol`: `SpeakingOutline`, optional `SessionDebrief.outline`, and the `session.phase` event are exported; debriefs without `outline` still validate.
-- [ ] `apps/gateway`: a `podcast_coach` session starts in `brainstorm`, opens with a reaction-style question anchored in the notes, and moves to `discussion` under the Section 7.4 conditions without cutting off a user turn.
-- [ ] `apps/gateway`: during the Brainstorm the coach keeps to 2–3 sentences and one question per turn, never dictates a structure, and never supplies the user's opinion (verified by prompt eval or manual spot-check).
-- [ ] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the transcript, leaves `examples` empty when none were given, and omits `outline` for sessions too short to have a main point, in both `live` and `mock` modes.
-- [ ] `apps/mobile`: the 「腦力激盪」 label and timer appear only during the brainstorm phase, and the Debrief Card shows 「我的觀點」 above the existing strength and upgrades with empty rows hidden.
-- [ ] All Section 6 criteria and verification commands still pass.
+- [x] `packages/protocol`: `SpeakingOutline`, optional `SessionDebrief.outline`, and the `session.phase` event are exported; debriefs without `outline` still validate.
+- [x] `apps/gateway`: a `podcast_coach` session starts in `brainstorm`, opens with a reaction-style question anchored in the notes, and moves to `discussion` under the Section 7.4 conditions without cutting off a user turn.
+- [x] `apps/gateway`: during the Brainstorm the coach keeps to 2–3 sentences and one question per turn, never dictates a structure, and never supplies the user's opinion (verified by prompt eval or manual spot-check).
+- [x] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the transcript, leaves `examples` empty when none were given, and omits `outline` for sessions too short to have a main point, in both `live` and `mock` modes.
+- [x] `apps/mobile`: the 「腦力激盪」 label and timer appear only during the brainstorm phase, and the Debrief Card shows 「我的觀點」 above the existing strength and upgrades with empty rows hidden.
+- [ ] (all but the live end-to-end run on a device) All Section 6 criteria and verification commands still pass.

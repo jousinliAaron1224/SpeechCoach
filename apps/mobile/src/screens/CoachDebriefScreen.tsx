@@ -1,10 +1,11 @@
 /**
- * 教練覆盤: one thing said clearly and up to two better ways to say something, each to
- * listen to or save. Shown in place of the conversation once the user wraps up.
+ * 教練覆盤: the user's own thinking put in order, one thing said clearly, and up to two
+ * better ways to say something, each to listen to or save. Shown in place of the conversation once the user wraps up.
  */
 import {
   EXPRESSION_REGISTER_LABELS,
   type DebriefUpgrade,
+  type SpeakingOutline,
 } from "@speechcoach/protocol";
 import React from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
@@ -15,6 +16,7 @@ import type {
   DebriefViewState,
 } from "../session/createConversationController";
 import { SaveToggle } from "../ui/conversation/BubbleAssistPanel";
+import { NoteList } from "../ui/conversation/NoteList";
 import { AuditionButton } from "../ui/rescue/RescueSuggestionCard";
 import { SetupScreenFrame } from "../ui/setup/SetupScreenFrame";
 import { ActionButton, FieldLabel, GentleNotice } from "../ui/setup/setupControls";
@@ -57,6 +59,12 @@ export function CoachDebriefScreen({
         <GentleNotice message={view.message} />
       ) : (
         <>
+          {view.debrief.outline ? (
+            <>
+              <FieldLabel>我的觀點</FieldLabel>
+              <OutlineCard outline={view.debrief.outline} />
+            </>
+          ) : null}
           <FieldLabel>講得清楚</FieldLabel>
           <View style={styles.card}>
             <Text style={styles.strength}>{view.debrief.strength}</Text>
@@ -84,6 +92,31 @@ export function CoachDebriefScreen({
         </>
       )}
     </SetupScreenFrame>
+  );
+}
+
+function OutlineCard({ outline }: { outline: SpeakingOutline }) {
+  const rows = [
+    { label: "主要論點", lines: [outline.mainPoint] },
+    { label: "理由", lines: outline.reasons },
+    { label: "例子", lines: outline.examples },
+    { label: "結論", lines: outline.conclusion ? [outline.conclusion] : [] },
+  ].filter((row) => row.lines.length > 0);
+  return (
+    <View style={[styles.card, styles.outline]}>
+      {rows.map((row) => (
+        <View key={row.label} style={styles.outlineRow}>
+          <Text style={styles.outlineLabel}>{row.label}</Text>
+          {row.lines.length > 1 ? (
+            <NoteList notes={row.lines} />
+          ) : (
+            <Text style={styles.strength} accessibilityLanguage="en-US">
+              {row.lines[0]}
+            </Text>
+          )}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -140,6 +173,16 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     borderRadius: radii.md,
     backgroundColor: colors.containerLowest,
+  },
+  outline: {
+    gap: spacing.lg,
+  },
+  outlineRow: {
+    gap: spacing.xs,
+  },
+  outlineLabel: {
+    ...typography.labelSmall,
+    color: colors.brandPrimary,
   },
   strength: {
     ...typography.chineseBody,

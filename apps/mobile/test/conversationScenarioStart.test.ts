@@ -213,6 +213,18 @@ describe("Wrapping up with the podcast coach", () => {
     return turnId;
   }
 
+  it("follows the brainstorm into the discussion, and forgets it with the conversation", () => {
+    const h = createHarness();
+    h.connect();
+    expect(h.controller.getState().sessionPhase).toBeNull();
+    for (const phase of ["brainstorm", "discussion"] as const) {
+      h.emit({ type: "session.phase", phase });
+      expect(h.controller.getState().sessionPhase).toBe(phase);
+    }
+    h.controller.endConversation();
+    expect(h.controller.getState().sessionPhase).toBeNull();
+  });
+
   it("goes from the coach's invitation through a silent takeaway straight to the debrief", async () => {
     const h = createHarness();
     h.connect();

@@ -27,6 +27,8 @@ export interface LlmStreamInput {
   responseFormat?: "json";
   /** Overrides the short spoken-reply limit, for longer structured answers. */
   maxOutputTokens?: number;
+  /** Keeps a reasoning model from spending the output budget on thinking; others ignore it. */
+  lightReasoning?: boolean;
 }
 
 export interface LlmProvider {

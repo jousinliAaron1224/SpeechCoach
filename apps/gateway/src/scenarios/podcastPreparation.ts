@@ -18,7 +18,7 @@ export const PODCAST_PREPARE_SYSTEM_PROMPT = [
   '"topic_summary": one or two short sentences in Traditional Chinese (繁體中文, Taiwan usage), at most 80 characters in total, saying what will be discussed;',
   '"cleaned_notes": an array of at most 15 short items, in the original order. Keep the learner\'s own words, language and meaning; leave out duplicates, links, timestamps and pure noise. Fix only small slips in grammar, plurals and collocations, and show the pattern of a word that needs one, with the open slot in square brackets exactly like this: "unbeknownst" becomes "unbeknownst to [someone]", never "unbeknownst to others". "finding bug" becomes "finding bugs". Never add ideas, facts or definitions that are not in the notes;',
   '"brief": an object with "you_are", "they_are", "what_happened" and "your_goal", each exactly one short sentence in Traditional Chinese of at most 40 characters, with no label. Write to the learner: call them 你, never 我. They are the listener, and "they_are" is the speaking coach Alex;',
-  '"opening_question": one simple, open-ended question in plain spoken English, at most 20 words, asking for the learner\'s own view or reaction to the main idea in the notes. Never test what they remember.',
+  '"opening_question": one simple, open-ended question in plain spoken English, at most 20 words, asking for a first reaction to something specific in the notes: what stood out, what surprised them, or what they disagreed with. Do not ask for a position or an argument yet. Talk about the episode and never mention the notes. Never test what they remember.',
   "If the notes do not say something, leave it out. Never invent details about the episode.",
 ].join(" ");
 

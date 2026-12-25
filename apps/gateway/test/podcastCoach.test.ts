@@ -8,6 +8,7 @@ import {
   PODCAST_SOFT_LIMIT,
   PODCAST_SUMMARY_INVITATION,
 } from "../src/scenarios/conversationPrompt.js";
+import { BRAINSTORM_MAX_MS, BRAINSTORM_TARGET_MS, createBrainstorm } from "../src/scenarios/brainstorm.js";
 import { untouchedNotes } from "../src/scenarios/noteCoverage.js";
 import { PODCAST_PREPARE_SYSTEM_PROMPT } from "../src/scenarios/podcastPreparation.js";
 import { SCENARIO_FAILURE_MESSAGES } from "../src/scenarios/scenarioService.js";
@@ -199,6 +200,120 @@ describe("Podcast coach", () => {
     expect((await debriefOf(client, "broken")).type).toBe("session.debrief.failed");
     expect((await debriefOf(client, "again")).type).toBe("session.debrief.ready");
     await client.connection.close();
+  });
+
+  it("opens with a brainstorm and moves on once the learner has a view and a reason", async () => {
+    const client = podcastClient({
+      transcripts: [
+        "It was very surprising for me.",
+        "I think the board is responsible because they never asked questions.",
+      ],
+    });
+    client.send({ type: "session.start" });
+    const { started } = await begin(client);
+    const phases = () =>
+      client.received.flatMap((e) => (e.type === "session.phase" ? [e.phase] : []));
+    const types = client.received.map((e) => e.type);
+    expect(types.indexOf("session.phase")).toBeGreaterThan(types.indexOf("scenario.started"));
+    expect(started.openingTurnId).toBeTruthy();
+
+    await client.speakTurn();
+    expect(phases()).toEqual(["brainstorm"]);
+    expect(client.llmCalls.at(-1)!.systemPrompt).toContain("<brainstorm>");
+
+    const turnId = await client.speakTurn();
+    await client.waitFor((e) => e.type === "session.phase" && e.phase === "discussion");
+    expect(phases()).toEqual(["brainstorm", "discussion"]);
+    const after = client.received.slice(
+      client.received.findIndex((e) => e.type === "turn.completed" && e.turnId === turnId),
+    );
+    expect(after.some((e) => e.type === "session.phase")).toBe(true);
+    const { systemPrompt } = client.llmCalls.at(-1)!;
+    expect(systemPrompt).not.toContain("<brainstorm>");
+    expect(systemPrompt).toContain("still_missing: a concrete example");
+    expect(systemPrompt).toContain("Do not announce a new stage");
+    await client.connection.close();
+  });
+
+  it("moves on after three minutes with an idea, after five without, and only once answered", () => {
+    let clock = 0;
+    const start = () => {
+      clock = 0;
+      return createBrainstorm(() => clock);
+    };
+    const answer = (b: ReturnType<typeof start>, text: string) => {
+      const state = b.consider(text);
+      b.accept();
+      return state;
+    };
+    const withIdea = start();
+    expect(answer(withIdea, "I think the board should ask questions.").phase).toBe("brainstorm");
+    clock = BRAINSTORM_TARGET_MS;
+    expect(withIdea.consider("Yes.")).toMatchObject({ phase: "discussion", movingOn: true });
+    // The reply failed: the learner says it again and still gets the bridge
+    expect(withIdea.phase()).toBe("brainstorm");
+    expect(answer(withIdea, "Yes.").movingOn).toBe(true);
+    expect(answer(withIdea, "Yes.")).toMatchObject({ phase: "discussion", movingOn: false });
+
+    const without = start();
+    clock = BRAINSTORM_TARGET_MS;
+    expect(answer(without, "I don't know.").phase).toBe("brainstorm");
+    clock = BRAINSTORM_MAX_MS;
+    expect(answer(without, "Maybe.").phase).toBe("discussion");
+
+    // A reaction is not yet a stance; a changed mind replaces the old one
+    const changed = start();
+    expect(answer(changed, "I think it was interesting because it is new.").phase).toBe("brainstorm");
+    answer(changed, "I think the founder is the problem.");
+    expect(changed.consider("Now I think the board is the problem.").ideas.stance).toContain("board");
+  });
+
+  it("keeps only outline lines the learner really said", () => {
+    const transcript = {
+      lines: [
+        { speaker: "learner" as const, text: "I think the board is guilty, because they never ask question. My boss also trust one vendor and we lost a lot of money." },
+        { speaker: "partner" as const, text: "Investors often skip the hard work." },
+      ],
+      takeaway: null,
+    };
+    const parse = (outline: unknown) =>
+      parseSessionDebrief(JSON.stringify({ strength: "你講得很清楚", upgrades: [], outline }), transcript);
+    const main = { part: "main_point", text: "The board is to blame.", said: "the board is guilty" };
+    expect(
+      parse([
+        main,
+        { part: "reason", text: "They never asked questions.", said: "they never ask question" },
+        { part: "reason", text: "Bosses trust vendors.", said: "My boss also trust one vendor" },
+        { part: "conclusion", text: "So the board is guilty.", said: "board is guilty" },
+        { part: "example", text: "Theranos did the same.", said: "Theranos" },
+        { part: "example", text: "My boss trusted one vendor.", said: "my boss also trust one vendor" },
+        { part: "reason", text: "Investors skip the hard work.", said: "Investors often skip the hard work" },
+      ])?.outline,
+    ).toEqual({
+      mainPoint: "The board is to blame.",
+      reasons: ["They never asked questions."],
+      examples: ["My boss trusted one vendor."],
+      conclusion: "",
+    });
+    // The topic may be about mistakes; the learner's English is never judged
+    const strengthOf = (strength: string) =>
+      parseSessionDebrief(JSON.stringify({ strength, upgrades: [] }), transcript)?.strength;
+    expect(strengthOf("你用同事發現錯誤的例子說得很清楚")).toBeTruthy();
+    expect(strengthOf("你的文法錯誤很少")).toBeUndefined();
+    // A few words are not a view yet
+    const short = { lines: [{ speaker: "learner" as const, text: "I liked it." }], takeaway: null };
+    expect(
+      parseSessionDebrief(
+        JSON.stringify({
+          strength: "你講得很清楚",
+          upgrades: [],
+          outline: [{ part: "main_point", text: "I liked it.", said: "I liked it" }],
+        }),
+        short,
+      ),
+    ).not.toHaveProperty("outline");
+    expect(parse([{ part: "main_point", text: "Honesty matters.", said: "honesty" }])).not.toHaveProperty("outline");
+    expect(parse(null)).toEqual({ strength: "你講得很清楚", upgrades: [] });
   });
 
   it("drops upgrades that cannot be shown as they are", () => {

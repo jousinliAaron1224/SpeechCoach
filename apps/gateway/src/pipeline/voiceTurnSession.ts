@@ -63,6 +63,8 @@ export interface ConversationPrompt {
     /** Everything both sides said before that, oldest first. */
     said: readonly string[];
   }): string;
+  /** The reply to the last `systemPromptFor` was given in full. */
+  replyGiven?(): void;
 }
 
 /** What was said in this conversation, for a look back at its end. */
@@ -664,6 +666,7 @@ export function createVoiceTurnSession(
         { speaker: "partner", text: assistantText },
       );
       assistantReplyCount += 1;
+      conversationPrompt?.replyGiven?.();
 
       const effectiveFirstTokenAt = outcome.llmFirstTokenAt ?? sttFinishedAt;
       const effectiveFirstSentenceAt = outcome.llmFirstSentenceAt ?? effectiveFirstTokenAt;

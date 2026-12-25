@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import type {
   ClientToGatewayMessage,
   GatewayToClientEvent,
+  SessionPhase,
 } from "@speechcoach/protocol";
 import {
   isExpressionRegister,
@@ -34,6 +35,8 @@ import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
 import {
   PODCAST_SUMMARY_INVITATION,
   createConversationPrompt,
+  createPodcastPrompt,
+  type PodcastPrompt,
 } from "./scenarios/conversationPrompt.js";
 import {
   scenarioBriefRecord,
@@ -92,6 +95,8 @@ export function attachGatewayConnection(
   let recorder: SessionRecorder | null = null;
   /** The conversation is one with the podcast coach: it has a takeaway and a debrief. */
   let podcastSession = false;
+  let podcastPrompt: PodcastPrompt | null = null;
+  let announcedPhase: SessionPhase | null = null;
   /** Recorders of earlier conversations on this connection, still finishing their writes. */
   const retiringRecorders: Array<Promise<void>> = [];
   let signedInUser: AuthenticatedUser | null = null;
@@ -107,6 +112,14 @@ export function attachGatewayConnection(
     turnMemory.observe(event);
     recorder?.observe(event);
     send(JSON.stringify(event));
+  };
+
+  /** Tells the client which stretch of a podcast discussion it is in, whenever that changes. */
+  const announcePhase = () => {
+    const phase = podcastPrompt?.phase() ?? null;
+    if (phase === null || phase === announcedPhase) return;
+    announcedPhase = phase;
+    sendEvent({ type: "session.phase", phase });
   };
 
   const rejectSession = (
@@ -127,7 +140,11 @@ export function attachGatewayConnection(
 
   const session = createVoiceTurnSession({
     providers,
-    onEvent: sendEvent,
+    onEvent(event) {
+      sendEvent(event);
+      // Only between turns, so the user is never cut off
+      if (event.type === "turn.completed") announcePhase();
+    },
     voice,
     onInternalError({ turnId, code, error }) {
       console.error("[speechcoach-gateway] turn pipeline error:", {
@@ -268,7 +285,9 @@ export function attachGatewayConnection(
     currentTurnId = null;
     podcastSession = prepared.plan.personaId === "podcast_coach";
     debrief.reset();
-    session.resetConversation(createConversationPrompt(prepared));
+    podcastPrompt = podcastSession ? createPodcastPrompt(prepared) : null;
+    announcedPhase = null;
+    session.resetConversation(podcastPrompt ?? createConversationPrompt(prepared));
     session.setVoiceOutput({ voiceId: prepared.voiceId });
     if (persistence && signedInUser) {
       // Each character conversation is its own practice session
@@ -288,6 +307,7 @@ export function attachGatewayConnection(
       trainingMode: prepared.plan.trainingMode,
       voiceId: prepared.voiceId,
     });
+    announcePhase();
     void session.speakOpening({ turnId: openingTurnId });
   };
 

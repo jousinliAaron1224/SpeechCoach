@@ -144,7 +144,8 @@ export function ConversationScreen({
   }
 
   const inTakeaway = state.summaryPhase === "active";
-  const showStrip = notes.length > 0 || inTakeaway;
+  const inBrainstorm = state.sessionPhase === "brainstorm" && state.summaryPhase === "off";
+  const showStrip = notes.length > 0 || inBrainstorm || inTakeaway;
   const headerHeight = topBarHeight + (showStrip ? PRACTICE_STRIP_HEIGHT : 0);
   const hasSpoken = state.messages.some(
     (message) => message.role === "user" && !message.isRescueTurn,
@@ -225,6 +226,7 @@ export function ConversationScreen({
         <PracticeStrip
           notes={notes}
           topOffset={topBarHeight}
+          brainstorm={inBrainstorm}
           takeaway={inTakeaway}
           recording={state.phase === "recording"}
         />

@@ -117,6 +117,9 @@ export function createOpenAiStreamingLlmProvider(
           ...(input.responseFormat === "json"
             ? { response_format: { type: "json_object" } }
             : {}),
+          ...(input.lightReasoning && /gpt-oss/i.test(model)
+            ? { reasoning_effort: "low" }
+            : {}),
           messages: [
             { role: "system", content: input.systemPrompt },
             ...input.messages.map((m) => ({
