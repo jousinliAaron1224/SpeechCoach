@@ -3,8 +3,8 @@
 **Status:** done in code, pending rollout and a device check (typecheck, unit tests, a browser walkthrough with a scripted microphone, and live-LLM prompt spot-checks pass; the migration is not applied to the live Supabase project, the gateway is not deployed, and live STT / TTS and the iPhone app have not been tried)  
 **Blocked by:** `04-bubble-assist-saved-expressions.md`, `06-scenarios-custom-roleplay.md`  
 **Target Modules:** `packages/protocol`, `apps/gateway`, `apps/mobile`, `supabase/migrations`  
-**Addendum:** Section 7 adds the opening Brainstorm phase and the structured Speaking Outline. It extends Sections 2–6 and overrides none of them.  
-**Section 7 revision (2026-12-25):** the Brainstorm is redesigned around lens guidance (Sections 7.1–7.4, 7.6–7.8). The code still implements the earlier reaction-style opener, so the lens criteria in Section 7.8 are open.
+**Addendum:** Section 7 adds the Brainstorm side chat and the structured Speaking Outline. It extends Sections 2–6 and overrides none of them.  
+**Section 7 revisions (2026-12-25):** (1) the Brainstorm is built around lens guidance; (2) the Brainstorm moved out of the main conversation into a separate side chat run by its own AI, which replaces the earlier automatic opening phase. The code still implements the opening-phase design, so the side-chat and lens criteria in Section 7.8 are open.
 
 ---
 
@@ -176,80 +176,91 @@ The coach dynamically selects the most useful next move based on the user's prev
 
 ---
 
-## 7. Addendum: Opening Brainstorm & Structured Speaking Outline
+## 7. Addendum: Brainstorm Side Chat & Structured Speaking Outline
 
 This section is additive. Every locked decision, non-goal, prompt rule, and acceptance criterion in Sections 2–6 stays in force. Where this section is silent, the earlier sections apply.
 
 ### 7.1 Goal
 
-Learners often arrive with scattered notes and no formed opinion, so the discussion produces loose fragments rather than a point of view. Two additions close that gap:
+Learners often arrive with scattered notes and no formed opinion, or run out of things to say halfway through, so the discussion produces loose fragments rather than a point of view. Two additions close that gap:
 
-1. **Opening Brainstorm (3–5 minutes):** the first stretch of the conversation is spent helping the user choose a **lens** on the topic (for example political, economic, or philosophical) and find what they actually think through it, before the deeper discussion starts. The coach's main job here is to surface angles the user would not have thought of on their own.
+1. **Brainstorm side chat:** at any moment the user can step out of the main discussion into a separate chat dedicated to generating ideas. A second AI, the **brainstorm partner**, runs it. It has read the notes and the main conversation so far, helps the user choose a **lens** on the topic (for example political, economic, or philosophical), surfaces angles the user would not have thought of, and helps them find what they actually think. The main discussion is left exactly where it was and resumes when the user comes back.
 2. **Speaking Outline at session end:** the user leaves with their own ideas organized as **main point → reasons → examples → conclusion**, instead of scattered words.
 
-The structure belongs to the **output**, not to the conversation. The coach never walks the user through the four parts in order and never names them aloud.
+The structure belongs to the **output**, not to the conversation. Neither AI walks the user through the four parts in order or names them aloud.
 
 ### 7.2 Additional Product Decisions
 
 | Dimension | Decision |
 | :--- | :--- |
-| **Placement in the session** | The Brainstorm is the opening phase of the existing Guided Discussion (Section 3, step 4). It is not a separate screen and adds no toggle at entry. The coach's opening question from Section 3 becomes the first brainstorm question. |
-| **Length** | Target **3–5 minutes**, soft. It counts toward the 30-minute soft limit. No hard cutoff and no interruption of a user turn. |
-| **Coach behavior** | **Lens-led idea generation.** The coach hints at a few distinct perspectives on the topic, including at least one the user is unlikely to have considered, lets the user pick or bring their own, and then helps them reach a point of view through it. No fixed order, no template, no checklist of parts to fill. |
-| **Lenses** | Topic-specific, not a fixed list. Example for *AI cyber attacks*: political (who is responsible, how states respond), economic (who pays, who profits), philosophical (can we trust systems we cannot inspect). The coach offers perspectives to look through, never a position to hold. |
+| **Where the Brainstorm lives** | In a **side chat that branches off the main conversation**, not inside it. The main conversation has no brainstorm phase: it runs exactly as Section 3, step 4 describes, from the coach's opening question onward. |
+| **Who runs it** | A **separate AI, the brainstorm partner**, with its own system prompt and its own message history. It is not the coach persona and the coach never speaks in the side chat. |
+| **What the partner knows** | `topicSummary`, `cleanedNotes`, the prepared lenses, the **main conversation transcript up to the moment the side chat is opened**, and the side chat's own earlier turns. The main transcript is re-read every time the side chat is opened, so the partner is always current. |
+| **Entry** | User-initiated only, from a single **「腦力激盪」** button on the conversation screen. Available for the whole session, including before the user's first turn. It never opens automatically and adds no toggle at entry. |
+| **Effect on the main conversation** | None. The main conversation is turn-based, so it simply waits. Side-chat turns are never added to the main transcript, do not advance the coach's turn rhythm, and do not count toward the 40-turn soft limit. Coming back shows the main conversation exactly as the user left it. |
+| **One side chat per session** | The side chat keeps its history for the session. Opening it again continues the same thread with the main transcript refreshed. |
+| **Length** | Target **3–5 minutes per visit**, soft, shown by a subtle timer. No hard cutoff and no automatic return. Time spent there counts toward the 30-minute soft limit. |
+| **Partner behavior** | **Lens-led idea generation.** The partner hints at a few distinct perspectives on the topic, including at least one the user is unlikely to have considered, lets the user pick or bring their own, and helps them reach a point of view through it. No fixed order, no template, no checklist of parts to fill. |
+| **Lenses** | Topic-specific, not a fixed list. Example for *AI cyber attacks*: political (who is responsible, how states respond), economic (who pays, who profits), philosophical (can we trust systems we cannot inspect). The partner offers perspectives to look through, never a position to hold. |
+| **No-pressure zone** | Nothing the user says in the side chat is corrected, and nothing from it is used for the debrief's phrasing upgrades. Fragments, single words, and Chinese are welcome. |
+| **What carries back** | On return, a short private summary of the user's ideas from the side chat (lens chosen, stance, reasons, examples) is added to the coach's `<turn_state>` so the coach can pick up the thread with a relevant question. The coach does not quote the side chat or announce that it has seen it. |
 | **Session-end output** | The Coach Debrief Card gains a **Speaking Outline** block above the existing strength and upgrades. The existing strength and upgrades are unchanged. |
-| **Ownership of ideas** | The outline contains only what the user actually said. The coach organizes and lightly cleans the wording; it never adds arguments, reasons, or examples of its own. |
+| **Ownership of ideas** | The outline contains only what the user actually said, in the main conversation, the 2-minute takeaway, or the side chat. The AI organizes and lightly cleans the wording; it never adds arguments, reasons, or examples of its own. |
 | **Outline language** | English, in plain natural phrasing the user could say out loud, consistent with Section 4.1. |
 
 ### 7.3 User Flow Additions
 
 These slot into the Section 3 flow without replacing any step.
 
-- **Step 4, opening (Brainstorm):** the coach's first turn names the topic from the notes, hints at two or three lenses in a single sentence, and asks which one the user wants to look through (or whether they have their own). It asks for a choice of angle, not a position. Over the next few turns the coach helps the user develop a point of view through that lens. Hold/tap speech, Chinese Rescue, and bubble assist work as usual.
-- **Step 4, during the Brainstorm:** if the user runs dry, stays generic, or asks for ideas, the coach hints at a fresh lens. The user can switch lenses or combine two at any time.
-- **Step 4, transition:** once the user has a stance worth developing, the coach moves into the deeper discussion in one natural sentence inside its normal reply. There is no announcement screen and no modal.
-- **Step 4, discussion:** unchanged. The four guidance levers in Section 4.3 now also serve the outline: asking for a concrete example and raising a counterargument are how missing reasons and examples get filled in naturally.
-- **Step 5 (wrap-up choice):** unchanged. The optional 2-minute takeaway remains unscripted. The outline is not shown before or during it.
+- **Step 4 (Guided Discussion):** unchanged. The coach opens with one open-ended question anchored in the notes and the discussion proceeds as specified. A **「腦力激盪」** button is available on the conversation screen throughout.
+- **Opening the side chat:** tapping the button opens the side chat over the conversation. The brainstorm partner speaks first: one short line that picks up where the main conversation is (or, if the user has not spoken yet, the topic from the notes), then a hint at two or three lenses in a single sentence and one question asking which the user wants to look through. Hold/tap speech, Chinese Rescue, and bubble assist work the same way there.
+- **Inside the side chat:** the user develops ideas through the chosen lens. If they run dry, stay generic, or ask for ideas, the partner hints at a fresh lens. The user can switch lenses or combine two at any time.
+- **Returning:** the user closes the side chat whenever they like. The main conversation is exactly where they left it: the coach's last question is still waiting and the coach says nothing new until the user speaks. When the user seems to have a clear point, the partner may say so in one sentence and suggest taking it back to the discussion, but it never closes the side chat itself.
+- **Reopening:** tapping the button again continues the same side chat. The partner has re-read the main conversation and picks up from what was said since.
+- **Step 4, after returning:** the four guidance levers in Section 4.3 also serve the outline: asking for a concrete example and raising a counterargument are how missing reasons and examples get filled in naturally. The coach can build on the ideas summary carried back from the side chat.
+- **Step 5 (wrap-up choice):** unchanged. The optional 2-minute takeaway remains unscripted. The side chat is not available during the takeaway turn, and the outline is not shown before or during it.
 - **Step 6 (Coach Debrief Card):** shows the Speaking Outline first, then the strength, then the upgrades.
 
-### 7.4 Brainstorm Coaching Rules (extends Section 4)
+### 7.4 Brainstorm Partner Rules (extends Section 4)
 
-All of Section 4 applies during the Brainstorm: 2–3 sentence replies, exactly one question per turn, stealth recasting only, zero mid-turn correction, no empty flattery, plain natural English.
+The brainstorm partner has its own prompt. It shares the coach's voice and register rules from Section 4.1 and the same turn discipline: 2–3 sentence replies, exactly one question per turn, zero correction, no empty flattery, plain natural English. It does not use the four guidance levers in Section 4.3, which belong to the coach.
 
-Additional rules for the brainstorm phase:
+**Use of context**
+
+- **Read before speaking.** The partner's first line on each visit reflects where the main conversation actually is: the question the coach last asked, the point the user was making, or where they got stuck. It does not restart the topic from zero.
+- **Help with the live question.** If the user stepped out because they did not know how to answer the coach, the partner helps them find something to say about that question, not a different one.
+- **Do not replay the main conversation.** One short line of pickup is enough. No summaries of what was said.
+- **Stay in its lane.** The partner does not answer the coach's question for the user, does not role-play the coach, and does not comment on the user's English.
 
 **Lens guidance (the core of the Brainstorm)**
 
-- **Open with lenses.** The first coach turn hints at two or three lenses and asks the user to choose. Each lens is a short phrase plus the question it raises, all inside one sentence, so the turn still fits the 2–3 sentence limit and ends in exactly one question.
-- **Make the lenses specific to the topic.** Derive them from `topicSummary` and `cleanedNotes`. Draw on families such as political, economic, philosophical or ethical, technological, social or cultural, historical, legal, psychological, personal or everyday, and stakeholder views (company, government, ordinary user, attacker and defender). Pick the few that open the most interesting questions for this topic rather than cycling a fixed list.
-- **Include one the user would not think of.** At least one hinted lens should be clearly outside what the notes already cover.
+- **Open with lenses.** The partner's first turn hints at two or three lenses and asks the user to choose. Each lens is a short phrase plus the question it raises, all inside one sentence, so the turn still fits the 2–3 sentence limit and ends in exactly one question.
+- **Make the lenses specific to the topic.** Derive them from `topicSummary`, `cleanedNotes`, and what has been discussed. Draw on families such as political, economic, philosophical or ethical, technological, social or cultural, historical, legal, psychological, personal or everyday, and stakeholder views (company, government, ordinary user, attacker and defender). Pick the few that open the most interesting questions for this topic rather than cycling a fixed list.
+- **Include one the user would not think of.** At least one hinted lens should be clearly outside what the notes and the main conversation already cover.
 - **Spread them out.** The lenses in one turn should differ in kind. Do not offer three variations of the same angle.
-- **Hint, do not lecture.** A lens is a doorway question, not an explanation of the field. The coach never gives a mini-lecture on the politics or economics of the topic.
-- **The user's own lens wins.** If the user brings an angle of their own, the coach goes with it and does not steer back to its suggestions.
-- **Offer a new lens when it helps.** When the user stalls, gives very short answers, stays generic, or asks for ideas, hint at one or two lenses not used yet. Track which have been offered so none is repeated.
-- **Allow switching and combining.** The user may drop a lens or connect two. Connecting two lenses often produces the strongest main point, so the coach may ask how they relate.
+- **Hint, do not lecture.** A lens is a doorway question, not an explanation of the field. The partner never gives a mini-lecture on the politics or economics of the topic.
+- **The user's own lens wins.** If the user brings an angle of their own, the partner goes with it and does not steer back to its suggestions.
+- **Offer a new lens when it helps.** When the user stalls, gives very short answers, stays generic, or asks for ideas, hint at one or two lenses not used yet. Track which have been offered so none is repeated, across visits as well.
+- **Allow switching and combining.** The user may drop a lens or connect two. Connecting two lenses often produces the strongest main point, so the partner may ask how they relate.
 
 **General brainstorm rules**
 
 - **Angle first, position second.** Start from which lens interests the user, then ask what they see through it.
-- **Accept fragments.** Half-formed ideas, single words, and Chinese Rescue turns are valid brainstorm input. The coach reflects the idea back in one clean sentence and builds on it.
+- **Accept fragments.** Half-formed ideas, single words, and Chinese turns are valid brainstorm input. The partner reflects the idea back in one clean sentence and builds on it.
 - **Diverge, then narrow.** Early turns open up angles. Later turns help the user settle on the one idea they care about most.
-- **Do not supply the opinion.** The coach supplies perspectives and questions. The stance must come from the user.
+- **Do not supply the opinion.** The partner supplies perspectives and questions. The stance must come from the user.
 - **Do not impose structure aloud.** No "first give me your main point, then two reasons". This restates the Section 4.1 ban on robotic templates.
-- **Do not evaluate ideas.** No ranking the user's ideas or chosen lens as good or weak during the Brainstorm.
+- **Do not evaluate ideas.** No ranking the user's ideas or chosen lens as good or weak.
 - **Keep the register plain.** Lens names are said in everyday words, consistent with Section 4.1 (for example "the money side of it" is as acceptable as "the economic angle").
 
-**Transition conditions.** The gateway moves the session from `brainstorm` to `discussion` at a turn boundary when any of these is true:
+**Suggesting a return.** The partner suggests going back to the discussion, once and in one sentence, when either of these is true. It is a suggestion only, and the user decides.
 
 1. The user has stated a clear stance plus at least one reason for it.
-2. About 3 minutes have elapsed and the user has at least one idea to develop.
-3. 5 minutes have elapsed.
-
-If the user opens the session with an already formed stance, condition 1 is met early and the Brainstorm can be as short as one or two turns.
+2. About 5 minutes have passed in this visit and the user has at least one idea to develop.
 
 ### 7.5 Speaking Outline Specification (extends Section 4.4)
 
-Generated in the same session-end debrief call defined in Section 4.4, from the full transcript (including the Brainstorm and the 2-minute takeaway if completed). It adds no extra LLM call on the critical path.
+Generated in the same session-end debrief call defined in Section 4.4, from the main conversation transcript, the 2-minute takeaway if completed, and the user's own turns in the Brainstorm side chat. It adds no extra LLM call on the critical path.
 
 - `mainPoint`: one sentence stating the user's overall position.
 - `reasons`: 1–3 items, each one sentence.
@@ -258,11 +269,11 @@ Generated in the same session-end debrief call defined in Section 4.4, from the 
 
 Rules:
 
-- **Grounded only.** Every line must trace back to something the user said. If the user gave no example, `examples` is an empty array. Never pad and never invent.
+- **Grounded only.** Every line must trace back to something the user said. Lines spoken by the coach or the brainstorm partner, including the lenses the partner hinted at, are never outline content unless the user took them up in their own words. If the user gave no example, `examples` is an empty array. Never pad and never invent.
 - **Latest view wins.** If the user changed their mind during the session, the outline reflects where they ended up.
 - **Speakable wording.** Each line is cleaned to how a clear speaker would say it, keeping the user's own idea and key words. It is not rewritten into essay prose.
 - **Omit when there is too little.** If the session is too short to yield a main point, the `outline` field is omitted and the card shows only the strength and upgrades as before.
-- The existing `strength` and `upgrades` rules are unchanged, and upgrades are still chosen from the user's original phrasing, not from the cleaned outline.
+- The existing `strength` and `upgrades` rules are unchanged, and upgrades are still chosen from the user's original phrasing, not from the cleaned outline and never from the side chat.
 
 ### 7.6 Architecture Additions (extends Section 5)
 
@@ -283,42 +294,67 @@ Rules:
     outline?: SpeakingOutline;
   }
   ```
-- Add one gateway event so the client knows the current phase: `{ type: "session.phase"; phase: "brainstorm" | "discussion" }`. It is emitted when a `podcast_coach` session begins and again on the transition. No new client message is needed.
+- Add client messages:
+  - `{ type: "brainstorm.open"; requestId: string }` opens or reopens the side chat.
+  - `{ type: "brainstorm.close"; requestId: string }` returns to the main conversation.
+- Add gateway events:
+  - `{ type: "brainstorm.opened"; requestId: string; startedAt: string }`, followed by the partner's opening line through the standard `assistant.*` stream.
+  - `{ type: "brainstorm.closed"; requestId: string }`
+  - `{ type: "brainstorm.failed"; requestId: string; message: string }`
+- Route turns by thread. The existing `turn.*`, `transcript.*`, `assistant.*`, and `assist.*` messages gain an optional `thread?: "main" | "brainstorm"` field. Omitted means `"main"`, so every other persona and existing client is unaffected.
+- `session.phase` with `"brainstorm" | "discussion"`, introduced by the first version of this section, is superseded by the events above. The main conversation is always in discussion, so the event is no longer emitted for `podcast_coach` and can be removed once the client stops reading it.
 
 **`apps/gateway`**
 
-- `src/scenarios/conversationPrompt.ts`: the `podcast_coach` prompt builder takes the current phase and appends the Section 7.4 rules while the phase is `brainstorm`.
-- `<turn_state>` additionally tracks the phase, the brainstorm start time, the lenses already offered, the lens or lenses the user chose, and a short running list of the user's ideas so far (stance, reasons, examples). The same state drives the transition conditions and lets the discussion phase target what is still missing.
-- `src/gatewayServer.ts`: `podcast_coach` sessions start in the `brainstorm` phase, evaluate the Section 7.4 transition conditions after each completed user turn, and emit `session.phase`. The existing `summary` phase and soft limits are unchanged.
-- Debrief generator: extend the strict JSON output with the optional `outline` object under the Section 7.5 rules. The per-session cache and the `mock` fixtures include it.
-- `scenario.prepare`: the strict JSON for `podcast_coach` additionally returns `lenses`, 4–6 topic-specific items, each with a short plain-English `label` and one `hint` question, with at least one lens outside what the notes cover. The list stays gateway-internal as prompt context and is not added to the `scenario.brief` payload. `openingQuestion` is written as the lens-choice opener described in Section 7.3. `mock` fixtures include lenses.
+- **Two conversations per session.** A `podcast_coach` session holds the main conversation (coach prompt, main history) and a lazily created brainstorm thread (partner prompt, its own history). They never share a message list.
+- `src/scenarios/conversationPrompt.ts`: add a brainstorm partner prompt builder implementing Section 7.4. Its context block contains `topicSummary`, `cleanedNotes`, the lenses, the main transcript snapshot taken at `brainstorm.open`, and the lenses already offered. The coach prompt builder no longer has a brainstorm mode.
+- Brainstorm thread state: visit start time, lenses offered, lens or lenses chosen, and a short running list of the user's ideas (stance, reasons, examples).
+- `src/gatewayServer.ts`:
+  - `brainstorm.open`: allowed at any time in a `podcast_coach` session except during the `summary` phase and while a main-thread turn is in flight. Snapshot the main transcript, create or resume the thread, emit `brainstorm.opened`, and stream the partner's opening line.
+  - Turns tagged `thread: "brainstorm"` run through the same STT, LLM, and TTS pipeline against the brainstorm thread. They are not appended to the main history, do not touch the coach's `<turn_state>` note coverage, and do not count toward the 40-turn soft limit.
+  - `brainstorm.close`: write the ideas summary into the coach's `<turn_state>` as private context and emit `brainstorm.closed`. No coach reply is generated on close.
+  - Abuse guardrail: the brainstorm thread has its own gentle cap of 30 turns per session, and its time counts toward the existing 30-minute soft limit.
+- `scenario.prepare`: the strict JSON for `podcast_coach` additionally returns `lenses`, 4–6 topic-specific items, each with a short plain-English `label` and one `hint` question, with at least one lens outside what the notes cover. The list stays gateway-internal as prompt context and is not added to the `scenario.brief` payload. `openingQuestion` stays as Section 5.2 defines it. `mock` fixtures include lenses and a scripted partner.
+- Debrief generator: extend the strict JSON output with the optional `outline` object under the Section 7.5 rules. It receives the user's side-chat turns as a separate, labelled input used for the outline only. The per-session cache and the `mock` fixtures include it.
+- Voice: the partner uses a different TTS voice from the coach in the same accent, so the two are easy to tell apart by ear.
 
 **`apps/mobile`**
 
-- `src/screens/ConversationScreen.tsx`: while the phase is `brainstorm`, show a small **「腦力激盪」** label with the same subtle elapsed timer style used for the 2-minute summary (`00:00 / 05:00`, no hard cutoff). The label disappears on transition. No subtitle or helper text.
+- `src/screens/ConversationScreen.tsx`: add one **「腦力激盪」** button for `podcast_coach` sessions. It is hidden during the 2-minute summary phase. No subtitle or helper text.
+- **New side-chat surface** (`src/ui/conversation/BrainstormSheet.tsx` or a screen pushed over the conversation): its own message list, the same hold/tap talk control, Chinese Rescue toggle and bubble assist, a subtle elapsed timer in the style of the 2-minute summary (`00:00 / 05:00`, no hard cutoff), and a single **「回到討論」** action. Titled **「腦力激盪」** with no subtitle. It looks clearly different from the main conversation so the user always knows which chat they are in.
+- Closing the side chat restores the main conversation with its scroll position and messages untouched. Reopening shows the earlier side-chat messages.
+- The 「今日筆記」 drawer stays available in both places.
 - Coach Debrief Card: add the outline block at the top, titled **「我的觀點」**, with four plain labels: **主要論點**, **理由**, **例子**, **結論**. Rows with no content are hidden. No extra description text.
 
 **`supabase/migrations`**
 
-- No schema change. The outline is stored inside the existing nullable `debrief_json` column.
+- No schema change. The outline is stored inside the existing nullable `debrief_json` column. The side chat is kept in memory for the session and is not persisted or shown in history in v1.
 
 ### 7.7 Additional Non-Goals
 
 - No forced structure during the conversation and no on-screen form the user must fill in.
 - No scoring or grading of the outline.
-- No coach-written model answer. The outline is the user's own thinking, organized.
-- No separate brainstorm screen, entry toggle, or skip dialog.
-- No on-screen lens picker or lens chips in v1. Lenses are offered by the coach in conversation.
+- No AI-written model answer. The outline is the user's own thinking, organized.
+- No automatic brainstorm phase in the main conversation and no entry toggle. The side chat opens only when the user asks for it.
+- No correction, debrief upgrades, or saved expressions sourced from the side chat.
+- No more than one side chat per session, and no branching from an earlier point in the conversation.
+- No coach and partner speaking in the same chat.
+- No on-screen lens picker or lens chips in v1. Lenses are offered by the partner in conversation.
 - No fixed universal lens list and no requirement that the user cover more than one lens.
+- No history view of past side chats in v1.
 
 ### 7.8 Additional Acceptance Criteria
 
-- [x] `packages/protocol`: `SpeakingOutline`, optional `SessionDebrief.outline`, and the `session.phase` event are exported; debriefs without `outline` still validate.
-- [x] `apps/gateway`: a `podcast_coach` session starts in `brainstorm` and moves to `discussion` under the Section 7.4 conditions without cutting off a user turn.
+- [x] `packages/protocol`: `SpeakingOutline` and optional `SessionDebrief.outline` are exported; debriefs without `outline` still validate.
+- [ ] `packages/protocol`: `brainstorm.open`, `brainstorm.close`, `brainstorm.opened`, `brainstorm.closed`, `brainstorm.failed`, and the optional `thread` field are exported; messages without `thread` behave as before.
+- [ ] `apps/gateway`: a `podcast_coach` main conversation starts directly with the coach's opening question and has no brainstorm phase.
+- [ ] `apps/gateway`: opening the side chat mid-discussion and returning leaves the main history, the coach's note coverage, and the main turn count byte-for-byte unchanged, and generates no coach reply.
+- [ ] `apps/gateway`: the brainstorm partner runs on its own prompt and history, and its first line reflects the latest main-conversation turns present at open time (verified with a transcript that changes between two visits).
 - [ ] `apps/gateway`: `scenario.prepare` returns 4–6 topic-specific `lenses` for `podcast_coach` in both `live` and `mock` modes, with at least one outside the user's notes.
-- [ ] `apps/gateway`: the brainstorm opens by hinting at two or three distinct lenses anchored in the notes and asking the user to choose, within 2–3 sentences and one question.
-- [ ] `apps/gateway`: when the user stalls or asks for ideas during the Brainstorm, the coach hints at a lens not offered before; when the user brings their own angle, the coach follows it (verified by prompt eval or manual spot-check).
-- [x] `apps/gateway`: during the Brainstorm the coach keeps to 2–3 sentences and one question per turn, never dictates a structure, and never supplies the user's opinion (verified by prompt eval or manual spot-check).
-- [x] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the transcript, leaves `examples` empty when none were given, and omits `outline` for sessions too short to have a main point, in both `live` and `mock` modes.
-- [x] `apps/mobile`: the 「腦力激盪」 label and timer appear only during the brainstorm phase, and the Debrief Card shows 「我的觀點」 above the existing strength and upgrades with empty rows hidden.
+- [ ] `apps/gateway`: the partner opens by hinting at two or three distinct lenses and asking the user to choose, within 2–3 sentences and one question; when the user stalls or asks for ideas it hints at a lens not offered before; when the user brings their own angle it follows it (verified by prompt eval or manual spot-check).
+- [ ] `apps/gateway`: the partner never dictates a structure, never supplies the user's opinion, never corrects English, and only suggests returning, never closes the side chat itself.
+- [ ] `apps/gateway`: after `brainstorm.close`, the coach's next reply can build on the user's side-chat ideas without quoting or mentioning the side chat.
+- [ ] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the user's own words in the main conversation, the takeaway, or the side chat, leaves `examples` empty when none were given, omits `outline` when there is too little, and never draws `upgrades` from the side chat, in both `live` and `mock` modes.
+- [ ] `apps/mobile`: the 「腦力激盪」 button opens the side chat at any point outside the 2-minute summary, 「回到討論」 restores the main conversation untouched, and reopening shows the earlier side-chat messages.
+- [x] `apps/mobile`: the Debrief Card shows 「我的觀點」 above the existing strength and upgrades with empty rows hidden.
 - [ ] (all but the live end-to-end run on a device) All Section 6 criteria and verification commands still pass.
