@@ -19,6 +19,8 @@ import type { ConversationController } from "../session/createConversationContro
 import type { DisplayModeStore } from "../session/displayModeStore";
 import { AvatarStage } from "../ui/avatar/AvatarStage";
 import {
+  BrainstormButton,
+  BrainstormSheet,
   ConversationTopBar,
   MessageList,
   NoticeBanner,
@@ -144,8 +146,10 @@ export function ConversationScreen({
   }
 
   const inTakeaway = state.summaryPhase === "active";
-  const inBrainstorm = state.sessionPhase === "brainstorm" && state.summaryPhase === "off";
-  const showStrip = notes.length > 0 || inBrainstorm || inTakeaway;
+  const canBrainstorm = endsWithDebrief && state.summaryPhase === "off";
+  const showStrip = notes.length > 0 || canBrainstorm || inTakeaway;
+  // While the side chat is in front, the discussion behind it rests as it was left
+  const phase = state.brainstorm ? "idle" : state.phase;
   const headerHeight = topBarHeight + (showStrip ? PRACTICE_STRIP_HEIGHT : 0);
   const hasSpoken = state.messages.some(
     (message) => message.role === "user" && !message.isRescueTurn,
@@ -163,17 +167,17 @@ export function ConversationScreen({
       {displayMode === "voiceOnly" ? (
         <AvatarStage
           gender={voiceGenderOf(characterVoiceId ?? state.voiceId)}
-          phase={state.phase}
+          phase={phase}
           topPadding={headerHeight + noticeHeight}
           bottomPadding={dockHeight + sizes.minTouchTarget}
         />
       ) : (
         <MessageList
           messages={state.messages}
-          liveUserTranscript={state.liveUserTranscript}
-          phase={state.phase}
+          liveUserTranscript={state.brainstorm ? "" : state.liveUserTranscript}
+          phase={phase}
           canReplayLastReply={state.canReplayLastReply}
-          isReplayingLastReply={state.isReplayingLastReply}
+          isReplayingLastReply={!state.brainstorm && state.isReplayingLastReply}
           ttsSpeed={state.ttsSpeed}
           onReplayLastReply={controller.replayLastReply}
           onSelectTtsSpeed={controller.setTtsSpeed}
@@ -226,7 +230,18 @@ export function ConversationScreen({
         <PracticeStrip
           notes={notes}
           topOffset={topBarHeight}
-          brainstorm={inBrainstorm}
+          trailing={
+            canBrainstorm ? (
+              <BrainstormButton
+                disabled={
+                  state.connectionStatus !== "connected" ||
+                  phase === "recording" ||
+                  phase === "processing"
+                }
+                onPress={controller.openBrainstorm}
+              />
+            ) : null
+          }
           takeaway={inTakeaway}
           recording={state.phase === "recording"}
         />
@@ -243,11 +258,11 @@ export function ConversationScreen({
       />
 
       <VoiceDock
-        phase={state.phase}
+        phase={phase}
         gestureMode={state.gestureMode}
         isRecordingLocked={state.isRecordingLocked}
         disabled={state.connectionStatus !== "connected"}
-        label={state.micLabel}
+        label={state.brainstorm ? "" : state.micLabel}
         subscribeMicLevel={controller.subscribeMicLevel}
         onPressIn={mic.pressIn}
         onPressOut={mic.pressOut}
@@ -258,6 +273,23 @@ export function ConversationScreen({
         bottomInset={insets.bottom}
         onLayoutHeight={setDockHeight}
       />
+
+      {state.brainstorm ? (
+        <BrainstormSheet
+          controller={controller}
+          state={state}
+          view={state.brainstorm}
+          notes={notes}
+          topInset={insets.top}
+          dock={{
+            onPressIn: mic.pressIn,
+            onPressOut: mic.pressOut,
+            onTap: mic.tap,
+            onCancel: mic.cancel,
+            bottomInset: insets.bottom,
+          }}
+        />
+      ) : null}
 
       {devPanelVisible ? (
         <DevTelemetryPanel

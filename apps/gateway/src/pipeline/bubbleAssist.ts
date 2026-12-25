@@ -155,7 +155,7 @@ export interface AssistRequest {
 
 export interface CreateBubbleAssistOptions {
   llm: LlmProvider;
-  turns: TurnMemory;
+  turns: Pick<TurnMemory, "get">;
   onEvent: (event: GatewayToClientEvent) => void;
   onInternalError?: (context: { turnId: string; kind: AssistKind; error: unknown }) => void;
   timeoutMs?: number;

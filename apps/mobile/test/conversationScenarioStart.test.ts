@@ -213,16 +213,92 @@ describe("Wrapping up with the podcast coach", () => {
     return turnId;
   }
 
-  it("follows the brainstorm into the discussion, and forgets it with the conversation", () => {
+  it("steps out to the side chat and finds the discussion exactly as it was", async () => {
     const h = createHarness();
     h.connect();
-    expect(h.controller.getState().sessionPhase).toBeNull();
-    for (const phase of ["brainstorm", "discussion"] as const) {
-      h.emit({ type: "session.phase", phase });
-      expect(h.controller.getState().sessionPhase).toBe(phase);
-    }
+    await talkOnce(h, "I see.");
+    const before = h.controller.getState();
+    const open = () => {
+      h.controller.openBrainstorm();
+      const { requestId } = lastSent(h, "brainstorm.open");
+      return requestId;
+    };
+    const opened = (requestId: string, openingTurnId: string) =>
+      h.emit({ type: "brainstorm.opened", requestId, startedAt: "2026-12-25T00:00:00Z", openingTurnId });
+    const texts = () => h.controller.getState().brainstorm?.messages.map((m) => m.text);
+
+    const first = open();
+    expect(h.controller.getState()).toMatchObject({ brainstorm: { messages: [] }, phase: "processing" });
+    opened(first, "o1");
+    streamOpeningLine(h, "o1", "Which angle?");
+    h.drain("o1");
+    expect(h.controller.getState()).toMatchObject({ phase: "idle", messages: before.messages });
+
+    await h.controller.onMicTap();
+    expect(lastSent(h, "turn.start").thread).toBe("brainstorm");
+    await h.controller.onMicTap();
+    const { turnId } = lastSent(h, "turn.stop");
+    h.emit({ type: "transcript.final", thread: "brainstorm", turnId, text: "Money.", sttFinalizeMs: 0 });
+
+    // Leaving while the partner is still answering: the answer is kept, not played
+    h.controller.closeBrainstorm();
+    expect(lastSent(h, "brainstorm.close")).toBeTruthy();
+    streamOpeningLine(h, turnId, "Who pays?");
+    expect(h.played).toEqual([]);
+    const after = h.controller.getState();
+    expect(after.messages).toBe(before.messages);
+    expect(after).toMatchObject({
+      brainstorm: null,
+      phase: "idle",
+      canReplayLastReply: before.canReplayLastReply,
+    });
+    await h.controller.onMicTap();
+    expect(lastSent(h, "turn.start").thread).toBeUndefined();
+    await h.controller.cancelRecording();
+
+    // Coming back shows the earlier lines; leaving before the partner speaks leaves no trace
+    const second = open();
+    expect(texts()).toEqual(["Which angle?", "Money.", "Who pays?"]);
+    h.controller.closeBrainstorm();
+    opened(second, "o2");
+    streamOpeningLine(h, "o2", "Too late.");
+    expect(h.controller.getState()).toMatchObject({ brainstorm: null, phase: "idle" });
+    open();
+    expect(texts()).toEqual(["Which angle?", "Money.", "Who pays?"]);
+
     h.controller.endConversation();
-    expect(h.controller.getState().sessionPhase).toBeNull();
+    expect(h.controller.getState()).toMatchObject({ brainstorm: null, messages: [] });
+  });
+
+  it("opens the side chat once the reply it cut short is finished, and returns when refused", () => {
+    const h = createHarness();
+    h.connect();
+    h.emit(started("open-1"));
+    h.controller.openBrainstorm();
+    expect(h.sent.some((m) => m.type === "brainstorm.open")).toBe(false);
+    h.emit({ type: "assistant.text.delta", turnId: "open-1", delta: "Hi.", snapshot: "Hi." });
+    h.emit({
+      type: "assistant.audio.chunk",
+      turnId: "open-1",
+      sentenceIndex: 0,
+      chunkIndex: 0,
+      pcmBase64: "AAAA",
+      sampleRateHz: 24_000,
+      text: "Hi.",
+    });
+    h.controller.openBrainstorm();
+    expect(h.controller.getState().brainstorm).toBeNull();
+    h.emit({ type: "turn.completed", turnId: "open-1", userText: "", assistantText: "Hi.", metrics: METRICS });
+    expect(h.controller.getState().brainstorm).not.toBeNull();
+
+    const { requestId } = lastSent(h, "brainstorm.open");
+    h.emit({ type: "brainstorm.failed", requestId, message: "現在還不能開始" });
+    expect(h.controller.getState()).toMatchObject({
+      brainstorm: null,
+      phase: "idle",
+      bannerMessage: "現在還不能開始",
+      messages: [{ text: "Hi." }],
+    });
   });
 
   it("goes from the coach's invitation through a silent takeaway straight to the debrief", async () => {

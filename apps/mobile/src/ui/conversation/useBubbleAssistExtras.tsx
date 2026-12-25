@@ -17,6 +17,7 @@ import { BubbleAssistPanel } from "./BubbleAssistPanel";
 export function useBubbleAssistExtras(
   controller: ConversationController,
   bubbleAssist: BubbleAssistState,
+  { canSave = true }: { canSave?: boolean } = {},
 ): (message: ChatBubbleMessage) => React.ReactNode {
   return useCallback(
     (message: ChatBubbleMessage) => {
@@ -27,7 +28,7 @@ export function useBubbleAssistExtras(
           key={message.id}
           view={view}
           onRequest={() => controller.requestBubbleAssist(message.id)}
-          onToggleSave={(index) => {
+          onToggleSave={canSave ? (index) => {
             if (view.status !== "ready" || view.kind !== "rewrite") return;
             const suggestion = view.suggestions[index];
             if (!suggestion) return;
@@ -39,10 +40,10 @@ export function useBubbleAssistExtras(
               },
               message.turnId,
             );
-          }}
+          } : undefined}
         />
       );
     },
-    [controller, bubbleAssist],
+    [controller, bubbleAssist, canSave],
   );
 }

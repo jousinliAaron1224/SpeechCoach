@@ -277,7 +277,7 @@ export function pickNotice(
 
 /** The length the takeaway aims for; the timer keeps counting past it. */
 export const SUMMARY_TARGET_SECONDS = 120;
-/** How long the opening brainstorm runs at most; also only for pacing. */
+/** How long a visit to the brainstorm side chat aims for; also only for pacing. */
 export const BRAINSTORM_TARGET_SECONDS = 300;
 
 /** Seconds as `mm:ss`. */

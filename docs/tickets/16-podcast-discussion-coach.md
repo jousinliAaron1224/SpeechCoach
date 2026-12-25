@@ -4,7 +4,7 @@
 **Blocked by:** `04-bubble-assist-saved-expressions.md`, `06-scenarios-custom-roleplay.md`  
 **Target Modules:** `packages/protocol`, `apps/gateway`, `apps/mobile`, `supabase/migrations`  
 **Addendum:** Section 7 adds the Brainstorm side chat and the structured Speaking Outline. It extends Sections 2–6 and overrides none of them.  
-**Section 7 revisions (2026-12-25):** (1) the Brainstorm is built around lens guidance; (2) the Brainstorm moved out of the main conversation into a separate side chat run by its own AI, which replaces the earlier automatic opening phase. The code still implements the opening-phase design, so the side-chat and lens criteria in Section 7.8 are open.
+**Section 7 revisions (2026-12-25):** (1) the Brainstorm is built around lens guidance; (2) the Brainstorm moved out of the main conversation into a separate side chat run by its own AI, which replaces the earlier automatic opening phase. Both are implemented. The side chat was checked with recorded speech through live speech recognition and a live model (`gpt-oss-20b`), and its screen in a desktop browser; a person speaking into the microphone and the iPhone app have not been tried.
 
 ---
 
@@ -298,7 +298,7 @@ Rules:
   - `{ type: "brainstorm.open"; requestId: string }` opens or reopens the side chat.
   - `{ type: "brainstorm.close"; requestId: string }` returns to the main conversation.
 - Add gateway events:
-  - `{ type: "brainstorm.opened"; requestId: string; startedAt: string }`, followed by the partner's opening line through the standard `assistant.*` stream.
+  - `{ type: "brainstorm.opened"; requestId: string; startedAt: string; openingTurnId: string }`, followed by the partner's opening line through the standard `assistant.*` stream.
   - `{ type: "brainstorm.closed"; requestId: string }`
   - `{ type: "brainstorm.failed"; requestId: string; message: string }`
 - Route turns by thread. The existing `turn.*`, `transcript.*`, `assistant.*`, and `assist.*` messages gain an optional `thread?: "main" | "brainstorm"` field. Omitted means `"main"`, so every other persona and existing client is unaffected.
@@ -346,15 +346,15 @@ Rules:
 ### 7.8 Additional Acceptance Criteria
 
 - [x] `packages/protocol`: `SpeakingOutline` and optional `SessionDebrief.outline` are exported; debriefs without `outline` still validate.
-- [ ] `packages/protocol`: `brainstorm.open`, `brainstorm.close`, `brainstorm.opened`, `brainstorm.closed`, `brainstorm.failed`, and the optional `thread` field are exported; messages without `thread` behave as before.
-- [ ] `apps/gateway`: a `podcast_coach` main conversation starts directly with the coach's opening question and has no brainstorm phase.
-- [ ] `apps/gateway`: opening the side chat mid-discussion and returning leaves the main history, the coach's note coverage, and the main turn count byte-for-byte unchanged, and generates no coach reply.
-- [ ] `apps/gateway`: the brainstorm partner runs on its own prompt and history, and its first line reflects the latest main-conversation turns present at open time (verified with a transcript that changes between two visits).
-- [ ] `apps/gateway`: `scenario.prepare` returns 4–6 topic-specific `lenses` for `podcast_coach` in both `live` and `mock` modes, with at least one outside the user's notes.
-- [ ] `apps/gateway`: the partner opens by hinting at two or three distinct lenses and asking the user to choose, within 2–3 sentences and one question; when the user stalls or asks for ideas it hints at a lens not offered before; when the user brings their own angle it follows it (verified by prompt eval or manual spot-check).
-- [ ] `apps/gateway`: the partner never dictates a structure, never supplies the user's opinion, never corrects English, and only suggests returning, never closes the side chat itself.
-- [ ] `apps/gateway`: after `brainstorm.close`, the coach's next reply can build on the user's side-chat ideas without quoting or mentioning the side chat.
-- [ ] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the user's own words in the main conversation, the takeaway, or the side chat, leaves `examples` empty when none were given, omits `outline` when there is too little, and never draws `upgrades` from the side chat, in both `live` and `mock` modes.
-- [ ] `apps/mobile`: the 「腦力激盪」 button opens the side chat at any point outside the 2-minute summary, 「回到討論」 restores the main conversation untouched, and reopening shows the earlier side-chat messages.
+- [x] `packages/protocol`: `brainstorm.open`, `brainstorm.close`, `brainstorm.opened`, `brainstorm.closed`, `brainstorm.failed`, and the optional `thread` field are exported; messages without `thread` behave as before.
+- [x] `apps/gateway`: a `podcast_coach` main conversation starts directly with the coach's opening question and has no brainstorm phase.
+- [x] `apps/gateway`: opening the side chat mid-discussion and returning leaves the main history, the coach's note coverage, and the main turn count byte-for-byte unchanged, and generates no coach reply.
+- [x] `apps/gateway`: the brainstorm partner runs on its own prompt and history, and its first line reflects the latest main-conversation turns present at open time (verified with a transcript that changes between two visits).
+- [x] `apps/gateway`: `scenario.prepare` returns 4–6 topic-specific `lenses` for `podcast_coach` in both `live` and `mock` modes, with at least one outside the user's notes.
+- [x] `apps/gateway`: the partner opens by hinting at two or three distinct lenses and asking the user to choose, within 2–3 sentences and one question; when the user stalls or asks for ideas it hints at a lens not offered before; when the user brings their own angle it follows it (verified by prompt eval or manual spot-check).
+- [x] `apps/gateway`: the partner never dictates a structure, never supplies the user's opinion, never corrects English, and only suggests returning, never closes the side chat itself.
+- [x] `apps/gateway`: after `brainstorm.close`, the coach's next reply can build on the user's side-chat ideas without quoting or mentioning the side chat.
+- [x] `apps/gateway`: the debrief returns an `outline` whose every line is traceable to the user's own words in the main conversation, the takeaway, or the side chat, leaves `examples` empty when none were given, omits `outline` when there is too little, and never draws `upgrades` from the side chat, in both `live` and `mock` modes.
+- [x] `apps/mobile`: the 「腦力激盪」 button opens the side chat at any point outside the 2-minute summary, 「回到討論」 restores the main conversation untouched, and reopening shows the earlier side-chat messages.
 - [x] `apps/mobile`: the Debrief Card shows 「我的觀點」 above the existing strength and upgrades with empty rows hidden.
 - [ ] (all but the live end-to-end run on a device) All Section 6 criteria and verification commands still pass.

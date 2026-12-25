@@ -213,7 +213,7 @@ export function ConversationTopBar({
   );
 }
 
-function ChineseRescueToggle({
+export function ChineseRescueToggle({
   enabled,
   onToggle,
 }: {

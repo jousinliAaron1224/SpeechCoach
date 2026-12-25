@@ -291,10 +291,16 @@ export function createClient(options: {
     },
     waitFor,
     isConnectionClosed: () => connectionClosed,
-    async speakTurn() {
+    async speakTurn(thread?: "main" | "brainstorm") {
       turnSeq += 1;
       const turnId = `t${turnSeq}`;
-      send({ type: "turn.start", turnId, mode: "tap", sampleRateHz: 16_000 });
+      send({
+        type: "turn.start",
+        turnId,
+        mode: "tap",
+        sampleRateHz: 16_000,
+        ...(thread ? { thread } : {}),
+      });
       send({ type: "turn.stop", turnId });
       await waitFor(
         (e) =>

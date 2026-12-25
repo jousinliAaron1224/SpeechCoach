@@ -1,15 +1,16 @@
-import type { SessionPhase } from "@speechcoach/protocol";
+import { mentionsAngle } from "./noteCoverage.js";
+import { OPENING_LENSES, type PodcastLens } from "./podcastPreparation.js";
 
 /**
- * The opening stretch of a podcast discussion (Ticket 16, section 7): keeps what the
- * learner has put forward so far and decides when they have a view worth developing.
- * Works on the words alone, so it costs no model call and adds no delay.
+ * What the brainstorm side chat of a podcast discussion keeps track of (Ticket 16,
+ * section 7): the angles offered and chosen, what the learner has put forward, and when to
+ * suggest going back. Works on the words alone, so it costs no model call and no delay.
  */
 
-/** From here on one idea is enough to move on. */
-export const BRAINSTORM_TARGET_MS = 3 * 60_000;
-/** From here on the discussion starts anyway, at the next turn. */
-export const BRAINSTORM_MAX_MS = 5 * 60_000;
+/** A visit this long is enough, as soon as there is an idea to take back. */
+export const BRAINSTORM_VISIT_TARGET_MS = 5 * 60_000;
+/** Angles hinted at when the learner comes back to the side chat. */
+const REOPENING_LENSES = 2;
 
 export interface LearnerIdeas {
   /** Where the learner stands now; a later stance replaces an earlier one. */
@@ -18,20 +19,42 @@ export interface LearnerIdeas {
   examples: readonly string[];
 }
 
+export const NO_IDEAS: LearnerIdeas = { stance: null, reasons: [], examples: [] };
+
 export interface BrainstormState {
-  phase: SessionPhase;
-  /** The coach's next reply is the one that leads into the discussion. */
-  movingOn: boolean;
-  elapsedMs: number;
   ideas: LearnerIdeas;
+  /** The partner's next reply hints at these. */
+  toHint: readonly PodcastLens[];
+  /** Hinted at or brought up before this reply, on any visit. */
+  offered: readonly PodcastLens[];
+  notOffered: readonly PodcastLens[];
+  /** What the learner went for, newest last: an angle's label, or their own words. */
+  chosen: readonly string[];
+  /** This is the learner's answer to the angles just offered. */
+  choosing: boolean;
+  /** The partner's next reply may suggest going back to the discussion. */
+  suggestReturn: boolean;
+}
+
+/** What the learner takes back to the main discussion. */
+export interface BrainstormSummary {
+  chosen: readonly string[];
+  ideas: LearnerIdeas;
+  /** Newest things said that are none of the above. */
+  remarks: readonly string[];
 }
 
 export interface Brainstorm {
-  phase(): SessionPhase;
-  /** Where things stand if `userText` (null for the opening line) is answered now. */
-  consider(userText: string | null): BrainstormState;
+  /** The learner opened the side chat; `mainSaid` is the main conversation so far. */
+  beginVisit(mainSaid: readonly string[]): void;
+  /**
+   * Where things stand if `userText` (null for the first line of a visit) is answered now.
+   * `said` is everything both sides said in the side chat before it.
+   */
+  consider(userText: string | null, said?: readonly string[]): BrainstormState;
   /** The considered turn was answered: its outcome counts from now on. */
   accept(): void;
+  summary(): BrainstormSummary;
 }
 
 const STANCE =
@@ -43,8 +66,21 @@ const REASON = /\b(?:because|due to|the reason (?:is|why)|that'?s why|since (?:t
 const EXAMPLE =
   /\b(?:for example|for instance|such as|like when|one time|last (?:week|month|year)|(?:in|at) my (?:company|office|team|job|school|country|class)|my (?:boss|manager|colleague|coworker|co-worker|friend|teacher)|when i (?:was|worked|had))\b|比如|例如|舉例|举例/iu;
 
+/** Has nothing to go on, or asks for ideas. */
+const WANTS_IDEAS =
+  /\b(?:(?:do not|don'?t|didn'?t) (?:really )?know|no idea|not sure|can'?t think|(?:any|some|more|other|another) (?:ideas?|angles?|suggestions?)|(?:you|your) (?:choose|pick|decide|choice)|give me (?:a|an|some|one|another)|what else|i'?m stuck)\b|不知道|不確定|不确定|沒有?(?:想法|意見)|没有?(?:想法|意见)|想不到|想不出|你(?:選|选|決定|决定)|還有(?:什麼|別的)|还有(?:什么|别的)/iu;
+
+/** At most this many learner words count as a very short answer. */
+export const SHORT_ANSWER_WORDS = 12;
+/** "Yes, maybe." or "It is bad.": nothing to follow up on. */
+const THIN_ANSWER_WORDS = 3;
+/** Longer than this, "I don't know" is part of an answer. */
+const MAX_REQUEST_WORDS = 20;
+const MAX_CHOSEN = 2;
 const MIN_STANCE_WORDS = 5;
 const MIN_IDEA_WORDS = 12;
+const MIN_REMARK_WORDS = 6;
+const MAX_REMARKS = 2;
 const MAX_IDEAS = 3;
 const MAX_IDEA_CHARS = 140;
 
@@ -82,47 +118,124 @@ export function collectIdeas(ideas: LearnerIdeas, userText: string): LearnerIdea
   return { stance, reasons, examples };
 }
 
-export function createBrainstorm(now: () => number): Brainstorm {
-  const startedAt = now();
-  let phase: SessionPhase = "brainstorm";
-  let ideas: LearnerIdeas = { stance: null, reasons: [], examples: [] };
+export function createBrainstorm(
+  now: () => number,
+  lenses: readonly PodcastLens[] = [],
+): Brainstorm {
+  let ideas = NO_IDEAS;
+  let remarks: readonly string[] = [];
   let spokeAtLength = false;
-  let considered: { phase: SessionPhase; ideas: LearnerIdeas; spokeAtLength: boolean } | null =
-    null;
+  let hinted: readonly PodcastLens[] = [];
+  let chosen: readonly string[] = [];
+  let visits = 0;
+  let visitStartedAt = now();
+  let ideasAtVisitStart = ideas;
+  let coveredInMain: readonly string[] = [];
+  let answeredThisVisit = false;
+  let lastWasThin = false;
+  let suggestedReturn = false;
+  /** What `accept` takes over from the last `consider`. */
+  let considered: (() => void) | null = null;
+
+  /** The next angles for the start of a visit, one of them new to notes and discussion. */
+  const forOpening = (notOffered: readonly PodcastLens[]): readonly PodcastLens[] => {
+    const count = visits <= 1 ? OPENING_LENSES : REOPENING_LENSES;
+    const isNew = (lens: PodcastLens) =>
+      !lens.inNotes && !coveredInMain.some((line) => mentionsAngle(lens.label, line));
+    const picked = notOffered.slice(0, count);
+    const fresh = notOffered.find(isNew);
+    if (!fresh || picked.some(isNew)) return picked;
+    return [...picked.slice(0, count - 1), fresh];
+  };
 
   return {
-    phase: () => phase,
+    beginVisit(mainSaid) {
+      visits += 1;
+      visitStartedAt = now();
+      ideasAtVisitStart = ideas;
+      coveredInMain = mainSaid;
+      answeredThisVisit = false;
+      lastWasThin = false;
+      suggestedReturn = false;
+      considered = null;
+    },
 
-    consider(userText) {
-      const elapsedMs = now() - startedAt;
+    consider(userText, said = []) {
+      const offered = lenses.filter(
+        (lens) => hinted.includes(lens) || said.some((line) => mentionsAngle(lens.label, line)),
+      );
+      const notOffered = lenses.filter((lens) => !offered.includes(lens));
+      const base = { offered, notOffered };
       if (userText === null) {
-        considered = null;
-        return { phase, movingOn: false, elapsedMs, ideas };
+        const toHint = forOpening(notOffered);
+        considered = () => {
+          hinted = [...hinted, ...toHint];
+        };
+        return { ...base, ideas, toHint, chosen, choosing: false, suggestReturn: false };
       }
+
       const nextIdeas = collectIdeas(ideas, userText);
       const nextSpoke = spokeAtLength || spokenLength(userText) >= MIN_IDEA_WORDS;
+      const addsIdea =
+        nextIdeas.stance !== ideas.stance ||
+        nextIdeas.reasons !== ideas.reasons ||
+        nextIdeas.examples !== ideas.examples;
+      const choosing = !answeredThisVisit;
+      const wantsIdeas =
+        WANTS_IDEAS.test(userText) &&
+        spokenLength(userText) <= MAX_REQUEST_WORDS &&
+        nextIdeas.stance === ideas.stance;
+      const named = lenses
+        .filter((lens) => mentionsAngle(lens.label, userText))
+        .map((lens) => lens.label);
+      const picks =
+        named.length === 0 && choosing && !wantsIdeas ? [`"${clip(userText)}"`] : named;
+      const nextChosen = [...chosen.filter((pick) => !picks.includes(pick)), ...picks].slice(
+        -MAX_CHOSEN,
+      );
+      // Names no angle and adds no idea; twice in a row means they ran dry
+      const thin =
+        !choosing &&
+        named.length === 0 &&
+        !addsIdea &&
+        spokenLength(userText) <= THIN_ANSWER_WORDS;
+      const toHint = wantsIdeas || (thin && lastWasThin) ? notOffered.slice(0, 1) : [];
+
+      const isClear =
+        nextIdeas.stance !== null &&
+        nextIdeas.reasons.length > 0 &&
+        (nextIdeas.stance !== ideasAtVisitStart.stance ||
+          nextIdeas.reasons !== ideasAtVisitStart.reasons);
       const hasIdea =
         nextSpoke ||
         nextIdeas.stance !== null ||
         nextIdeas.reasons.length + nextIdeas.examples.length > 0;
-      const ready =
-        (nextIdeas.stance !== null && nextIdeas.reasons.length > 0) ||
-        (elapsedMs >= BRAINSTORM_TARGET_MS && hasIdea) ||
-        elapsedMs >= BRAINSTORM_MAX_MS;
-      const nextPhase = phase === "discussion" || ready ? "discussion" : "brainstorm";
-      considered = { phase: nextPhase, ideas: nextIdeas, spokeAtLength: nextSpoke };
-      return {
-        phase: nextPhase,
-        movingOn: phase === "brainstorm" && nextPhase === "discussion",
-        elapsedMs,
-        ideas: nextIdeas,
+      const suggestReturn =
+        !suggestedReturn &&
+        toHint.length === 0 &&
+        (isClear || (now() - visitStartedAt >= BRAINSTORM_VISIT_TARGET_MS && hasIdea));
+
+      const isRemark =
+        !addsIdea && !wantsIdeas && !choosing && spokenLength(userText) >= MIN_REMARK_WORDS;
+
+      considered = () => {
+        ideas = nextIdeas;
+        if (isRemark) remarks = withNewest(remarks, clip(userText)).slice(-MAX_REMARKS);
+        spokeAtLength = nextSpoke;
+        chosen = nextChosen;
+        hinted = [...hinted, ...toHint];
+        answeredThisVisit = true;
+        lastWasThin = thin && toHint.length === 0;
+        suggestedReturn = suggestedReturn || suggestReturn;
       };
+      return { ...base, ideas: nextIdeas, toHint, chosen: nextChosen, choosing, suggestReturn };
     },
 
     accept() {
-      if (!considered) return;
-      ({ phase, ideas, spokeAtLength } = considered);
+      considered?.();
       considered = null;
     },
+
+    summary: () => ({ chosen, ideas, remarks }),
   };
 }

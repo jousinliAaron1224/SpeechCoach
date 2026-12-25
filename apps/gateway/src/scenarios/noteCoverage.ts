@@ -19,6 +19,17 @@ function stemsOf(text: string): string[] {
     .filter((stem) => stem.length >= 3);
 }
 
+/** Words that say "a way of looking at it" without saying which. */
+const ANGLE_WORDS = /\b(?:side|angle|view|part|question|perspective|point|lens)\b/gi;
+
+/** Whether `text` brings up the angle called `label`, going by the label's own words. */
+export function mentionsAngle(label: string, text: string): boolean {
+  const stems = [...new Set(stemsOf(label.replace(ANGLE_WORDS, " ")))];
+  if (stems.length === 0) return text.toLowerCase().includes(label.toLowerCase());
+  const spoken = new Set(stemsOf(text));
+  return stems.filter((stem) => spoken.has(stem)).length * 2 >= stems.length;
+}
+
 /**
  * Notes not yet touched, in their own order. A note counts as touched once half of its
  * content words were said. Notes without English words cannot be matched and are left out.

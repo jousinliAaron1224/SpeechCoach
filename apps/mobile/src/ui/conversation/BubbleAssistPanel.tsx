@@ -31,7 +31,8 @@ export interface BubbleAssistPanelProps {
    * open) and from the retry button; asking again for an answer already here is free.
    */
   onRequest: () => void;
-  onToggleSave: (suggestionIndex: number) => void;
+  /** Left out where nothing is saved: the suggestions then have no save button. */
+  onToggleSave?: (suggestionIndex: number) => void;
 }
 
 export function BubbleAssistPanel({
@@ -77,7 +78,7 @@ export function BubbleAssistPanel({
             <SuggestionRow
               key={suggestion.register}
               suggestion={suggestion}
-              onToggleSave={() => onToggleSave(index)}
+              onToggleSave={onToggleSave ? () => onToggleSave(index) : undefined}
             />
           ))}
         </View>
@@ -91,7 +92,7 @@ function SuggestionRow({
   onToggleSave,
 }: {
   suggestion: RewriteSuggestionView;
-  onToggleSave: () => void;
+  onToggleSave?: () => void;
 }) {
   const { save } = suggestion;
   return (
@@ -108,12 +109,14 @@ function SuggestionRow({
           <Text style={styles.failureText}>{save.failureMessage}</Text>
         ) : null}
       </View>
-      <SaveToggle
-        saved={save.saved}
-        busy={save.busy}
-        registerLabel={suggestion.registerLabel}
-        onPress={onToggleSave}
-      />
+      {onToggleSave ? (
+        <SaveToggle
+          saved={save.saved}
+          busy={save.busy}
+          registerLabel={suggestion.registerLabel}
+          onPress={onToggleSave}
+        />
+      ) : null}
     </View>
   );
 }

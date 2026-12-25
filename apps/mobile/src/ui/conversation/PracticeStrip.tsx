@@ -1,6 +1,6 @@
 /**
- * A slim row under the top bar for the podcast coach: the 今日筆記 drawer, and a timer during
- * the opening brainstorm and while the user gives the takeaway. Closed by default.
+ * A slim row under the top bar for the podcast coach: the 今日筆記 drawer, and at its right
+ * end, the way into the brainstorm or the timer of the takeaway. Closed by default.
  */
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useEffect, useState } from "react";
@@ -13,7 +13,6 @@ import {
 } from "react-native";
 import { colors, elevation, iconSizes, radii, sizes, spacing, typography } from "../theme";
 import {
-  BRAINSTORM_TARGET_SECONDS,
   SUMMARY_TARGET_SECONDS,
   formatElapsed,
 } from "./conversationLogic";
@@ -28,19 +27,19 @@ export interface PracticeStripProps {
   notes: readonly string[];
   /** Distance from the top of the screen (the top bar's height). */
   topOffset: number;
-  /** The opening brainstorm is under way. */
-  brainstorm: boolean;
   /** The unscripted takeaway is under way. */
-  takeaway: boolean;
-  recording: boolean;
+  takeaway?: boolean;
+  recording?: boolean;
+  /** At the right end of the row while there is no takeaway. */
+  trailing?: React.ReactNode;
 }
 
 export function PracticeStrip({
   notes,
   topOffset,
-  brainstorm,
-  takeaway,
-  recording,
+  takeaway = false,
+  recording = false,
+  trailing,
 }: PracticeStripProps) {
   const { height: windowHeight } = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -70,17 +69,14 @@ export function PracticeStrip({
               />
             </View>
           </SoftPressable>
-        ) : null}
+        ) : (
+          <View />
+        )}
         {takeaway ? (
           <PhaseTimer key="takeaway" running={recording} targetSeconds={SUMMARY_TARGET_SECONDS} />
-        ) : brainstorm ? (
-          <PhaseTimer
-            key="brainstorm"
-            label="腦力激盪"
-            running
-            targetSeconds={BRAINSTORM_TARGET_SECONDS}
-          />
-        ) : null}
+        ) : (
+          trailing
+        )}
       </View>
       <ExpandableArea expanded={open}>
         <View style={styles.drawer}>
@@ -96,12 +92,10 @@ export function PracticeStrip({
   );
 }
 
-function PhaseTimer({
-  label,
+export function PhaseTimer({
   running,
   targetSeconds,
 }: {
-  label?: string;
   running: boolean;
   targetSeconds: number;
 }) {
@@ -119,7 +113,6 @@ function PhaseTimer({
 
   return (
     <View accessibilityRole="timer" style={styles.pill}>
-      {label ? <Text style={styles.label}>{label}</Text> : null}
       <Text style={styles.timer}>
         {formatElapsed(seconds)} / {formatElapsed(targetSeconds)}
       </Text>

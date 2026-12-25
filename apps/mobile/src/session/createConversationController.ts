@@ -4,6 +4,7 @@ import {
 } from "@speechcoach/protocol";
 import type {
   ClientToGatewayMessage,
+  ConversationThread,
   GatewayToClientEvent,
   PersonaClientMessage,
   PersonaGatewayEvent,
@@ -12,7 +13,6 @@ import type {
   RewriteSuggestion,
   ServerTurnMetrics,
   SessionDebrief,
-  SessionPhase,
   VoiceErrorCode,
 } from "@speechcoach/protocol";
 import {
@@ -97,11 +97,21 @@ export interface ConversationViewState {
   isReplayingLastReply: boolean;
   /** Translations, better ways to say it and saves of tapped bubbles (see bubbleAssistModel). */
   bubbleAssist: BubbleAssistState;
-  /** Podcast coach: which stretch of the discussion this is; null with other characters. */
-  sessionPhase: SessionPhase | null;
+  /**
+   * Podcast coach: the brainstorm side chat while it is open. `messages`, `rescueCard` and
+   * `canReplayLastReply` above stay those of the main conversation; the microphone, the
+   * phase and the live transcript belong to whichever is in front.
+   */
+  brainstorm: BrainstormViewState | null;
   summaryPhase: SummaryPhase;
   /** The coach's look back; null until the user asks for it. */
   debrief: DebriefViewState | null;
+}
+
+export interface BrainstormViewState {
+  messages: readonly ChatBubbleMessage[];
+  rescueCard: RescueCardViewState | null;
+  canReplayLastReply: boolean;
 }
 
 /**
@@ -256,6 +266,10 @@ export interface ConversationController {
   requestBubbleAssist(messageId: string): void;
   /** Saves a suggested sentence to the user's collection, or removes it when saved. */
   toggleSavedExpression(suggestion: RewriteSuggestion, sourceTurnId?: string): void;
+  /** Steps out to the brainstorm partner; the main conversation waits as it is. */
+  openBrainstorm(): void;
+  /** Back to the main conversation, exactly where it was left. */
+  closeBrainstorm(): void;
   /** Asks the coach to invite the takeaway; giving it leads straight to the debrief. */
   startSummary(): void;
   /** Asks for the coach's look back, or asks again after it failed. */
@@ -317,20 +331,33 @@ interface InternalCoreState {
   messages: readonly ChatBubbleMessage[];
   bannerMessage: string | null;
   chineseRescueEnabled: boolean;
-  rescue: {
-    turnId: string;
-    suggestions: readonly RescueSuggestion[];
-    auditioningIndex: number | null;
-  } | null;
+  rescue: RescueState | null;
   ttsSpeed: TtsSpeed;
   voiceId: string | null;
   canReplayLastReply: boolean;
   isReplayingLastReply: boolean;
   bubbleAssist: BubbleAssistState;
-  sessionPhase: SessionPhase | null;
+  /** The conversation in front; `messages`, `rescue` and `canReplayLastReply` are its own. */
+  thread: ConversationThread;
+  /** The same of the other conversation, kept as it was left. */
+  shelf: ThreadShelf;
   summaryPhase: SummaryPhase;
   debrief: DebriefViewState | null;
 }
+
+interface RescueState {
+  turnId: string;
+  suggestions: readonly RescueSuggestion[];
+  auditioningIndex: number | null;
+}
+
+interface ThreadShelf {
+  messages: readonly ChatBubbleMessage[];
+  rescue: RescueState | null;
+  canReplayLastReply: boolean;
+}
+
+const EMPTY_SHELF: ThreadShelf = { messages: [], rescue: null, canReplayLastReply: false };
 
 interface CachedReplyAudio {
   turnId: string;
@@ -374,6 +401,15 @@ export function createConversationController(
   /** Audio of the reply still arriving; becomes replayable once its turn completes. */
   let incomingReplyAudio: CachedReplyAudio | null = null;
   let lastReplyAudio: CachedReplyAudio | null = null;
+  /** The replayable reply of the conversation that is not in front. */
+  let shelvedReplyAudio: CachedReplyAudio | null = null;
+  let brainstormCounter = 0;
+  let brainstormRequestId: string | null = null;
+  let brainstormOpeningTurnId: string | null = null;
+  /** The side chat was asked for while a reply was being cut short; it opens right after. */
+  let brainstormWanted = false;
+  /** Side-chat turns still being answered when the user left: read, never played. */
+  const leftBehindTurnIds = new Set<string>();
   let activeConnectionId: object | null = null;
   let replayCounter = 0;
   let activeReplayId: string | null = null;
@@ -403,7 +439,8 @@ export function createConversationController(
     canReplayLastReply: false,
     isReplayingLastReply: false,
     bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
-    sessionPhase: null,
+    thread: "main",
+    shelf: EMPTY_SHELF,
     summaryPhase: "off",
     debrief: null,
   };
@@ -517,14 +554,18 @@ export function createConversationController(
   };
 
   const upsertMessage = (updated: ChatBubbleMessage) => {
-    const existingIdx = core.messages.findIndex((m) => m.id === updated.id);
-    if (existingIdx === -1) {
-      updateCore({ messages: [...core.messages, updated] });
-      return;
-    }
-    const next = [...core.messages];
-    next[existingIdx] = { ...next[existingIdx]!, ...updated };
-    updateCore({ messages: next });
+    updateCore({ messages: withMessage(core.messages, updated) });
+  };
+
+  /** Brings the other conversation to the front and puts this one away as it is. */
+  const swapThread = () => {
+    const { messages, rescue, canReplayLastReply } = core;
+    [lastReplyAudio, shelvedReplyAudio] = [shelvedReplyAudio, lastReplyAudio];
+    updateCore({
+      ...core.shelf,
+      thread: core.thread === "main" ? "brainstorm" : "main",
+      shelf: { messages, rescue, canReplayLastReply },
+    });
   };
 
   const clearAuditionIndicator = () => {
@@ -608,6 +649,92 @@ export function createConversationController(
     return true;
   };
 
+  const openBrainstorm = () => {
+    if (
+      core.connectionStatus !== "connected" ||
+      !socket ||
+      core.thread !== "main" ||
+      core.summaryPhase !== "off" ||
+      core.debrief !== null ||
+      (core.phase !== "idle" && core.phase !== "playing")
+    ) {
+      return;
+    }
+    stopAudition();
+    interruptPlayback();
+    if (currentPhase() !== "idle") {
+      brainstormWanted = true;
+      return;
+    }
+    brainstormCounter += 1;
+    brainstormRequestId = `brainstorm-${brainstormCounter}`;
+    swapThread();
+    updateCore({ phase: "processing", liveUserTranscript: "", bannerMessage: null });
+    socket.send({ type: "brainstorm.open", requestId: brainstormRequestId });
+  };
+
+  /** Puts the main conversation back in front, with nothing of the side chat still running. */
+  const returnToMain = () => {
+    if (core.thread !== "brainstorm") return;
+    stopReplay();
+    stopAudition();
+    void cancelRecording();
+    player.stopAll();
+    if (activeTurnId !== null && activeTurnId !== serverCompletedTurnId) {
+      if (activeTurnId === brainstormOpeningTurnId) {
+        // The partner was cut off before it had said its line
+        const openingTurnId = activeTurnId;
+        cancelledTurnIds.add(openingTurnId);
+        updateCore({ messages: core.messages.filter((m) => m.turnId !== openingTurnId) });
+      } else {
+        leftBehindTurnIds.add(activeTurnId);
+      }
+    }
+    activeTurnId = null;
+    playbackActiveTurnId = null;
+    mutedReplyTurnId = null;
+    incomingReplyAudio = null;
+    speechStoppedAtMs = null;
+    updateCore({ phase: "idle", liveUserTranscript: "", bannerMessage: null });
+    swapThread();
+  };
+
+  const closeBrainstorm = () => {
+    if (core.thread !== "brainstorm") return;
+    returnToMain();
+    brainstormCounter += 1;
+    socket?.send({ type: "brainstorm.close", requestId: `brainstorm-${brainstormCounter}` });
+  };
+
+  /** A side-chat reply that finishes after the user went back still belongs in that chat. */
+  const recordLeftBehind = (event: GatewayToClientEvent) => {
+    const record = (message: ChatBubbleMessage) => {
+      if (core.thread === "brainstorm") upsertMessage(message);
+      else {
+        const { shelf } = core;
+        updateCore({ shelf: { ...shelf, messages: withMessage(shelf.messages, message) } });
+      }
+    };
+    if (event.type === "transcript.final" && event.text.trim().length > 0) {
+      record({
+        id: `${event.turnId}:user`,
+        turnId: event.turnId,
+        role: "user",
+        text: event.text,
+        isStreaming: false,
+      });
+    } else if (event.type === "turn.completed") {
+      leftBehindTurnIds.delete(event.turnId);
+      record({
+        id: `${event.turnId}:assistant`,
+        turnId: event.turnId,
+        role: "assistant",
+        text: event.assistantText,
+        isStreaming: false,
+      });
+    }
+  };
+
   /** Clears the stage for wrapping up: nothing keeps playing or recording. */
   const quietStage = () => {
     stopReplay();
@@ -659,6 +786,7 @@ export function createConversationController(
       turnId,
       mode,
       sampleRateHz: recorder.sampleRateHz,
+      ...(core.thread === "brainstorm" ? { thread: core.thread } : {}),
     });
 
     try {
@@ -746,6 +874,11 @@ export function createConversationController(
    * dropped. Reply audio that is already queued in the player is left to finish.
    */
   const dropTurnInProgress = () => {
+    // The side chat ends with the connection; what was said in it stays readable
+    returnToMain();
+    brainstormRequestId = null;
+    brainstormWanted = false;
+    leftBehindTurnIds.clear();
     activeTurnId = null;
     incomingReplyAudio = null;
     playbackActiveTurnId = null;
@@ -757,6 +890,7 @@ export function createConversationController(
       liveUserTranscript: "",
       // A new gateway session cannot audition the old suggestions
       rescue: null,
+      ...(core.shelf.rescue ? { shelf: { ...core.shelf, rescue: null } } : {}),
       // and has not heard the conversation being wrapped up
       summaryPhase: "off",
       ...(core.debrief?.status === "loading"
@@ -833,6 +967,10 @@ export function createConversationController(
     player.stopAll();
     incomingReplyAudio = null;
     lastReplyAudio = null;
+    shelvedReplyAudio = null;
+    brainstormRequestId = null;
+    brainstormWanted = false;
+    leftBehindTurnIds.clear();
     activeTurnId = null;
     playbackActiveTurnId = null;
     serverCompletedTurnId = null;
@@ -850,7 +988,8 @@ export function createConversationController(
         bannerMessage: null,
         phase: "idle",
         bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
-        sessionPhase: null,
+        thread: "main",
+        shelf: EMPTY_SHELF,
         summaryPhase: "off",
         debrief: null,
         ...patch,
@@ -888,6 +1027,10 @@ export function createConversationController(
     const nextBubbleAssist = reduceBubbleAssistEvent(core.bubbleAssist, event);
     if (nextBubbleAssist !== core.bubbleAssist) {
       updateCore({ bubbleAssist: nextBubbleAssist });
+    }
+    if ("turnId" in event && event.turnId && leftBehindTurnIds.has(event.turnId)) {
+      recordLeftBehind(event);
+      return;
     }
     switch (event.type) {
       case "session.ready": {
@@ -1018,10 +1161,27 @@ export function createConversationController(
           updateCore({ phase: "idle" });
         }
         if (takeawayGiven && core.summaryPhase === "active") askForDebrief();
+        if (brainstormWanted) {
+          brainstormWanted = false;
+          openBrainstorm();
+        }
         break;
       }
-      case "session.phase": {
-        updateCore({ sessionPhase: event.phase });
+      case "brainstorm.opened": {
+        if (event.requestId !== brainstormRequestId || core.thread !== "brainstorm") {
+          // The user went back before the partner was there
+          cancelledTurnIds.add(event.openingTurnId);
+          return;
+        }
+        brainstormOpeningTurnId = event.openingTurnId;
+        activeTurnId = event.openingTurnId;
+        speechStoppedAtMs = null;
+        break;
+      }
+      case "brainstorm.failed": {
+        if (event.requestId !== brainstormRequestId) return;
+        returnToMain();
+        updateCore({ bannerMessage: event.message });
         break;
       }
       case "session.summary_ready": {
@@ -1113,6 +1273,7 @@ export function createConversationController(
         activeTurnId = null;
         playbackActiveTurnId = null;
         serverCompletedTurnId = null;
+        brainstormWanted = false;
         abandonRecordingInProgress();
         const sessionEnded = SESSION_ENDING_ERROR_CODES.has(event.code);
         updateCore({
@@ -1267,7 +1428,7 @@ export function createConversationController(
       }
       updateCore({
         chineseRescueEnabled: enabled,
-        rescue: enabled ? core.rescue : null,
+        ...(enabled ? {} : { rescue: null, shelf: { ...core.shelf, rescue: null } }),
       });
       sendPreferenceUpdate({ chineseRescueEnabled: enabled });
       onPreferencesChanged?.(currentPreferences());
@@ -1454,6 +1615,10 @@ export function createConversationController(
       });
     },
 
+    openBrainstorm,
+
+    closeBrainstorm,
+
     startSummary() {
       if (
         core.connectionStatus !== "connected" ||
@@ -1515,7 +1680,28 @@ function differs<T extends object>(current: T, patch: Partial<T>): boolean {
   return false;
 }
 
+/** The list with this message added, or updated in place. */
+function withMessage(
+  messages: readonly ChatBubbleMessage[],
+  updated: ChatBubbleMessage,
+): readonly ChatBubbleMessage[] {
+  if (!messages.some((m) => m.id === updated.id)) return [...messages, updated];
+  return messages.map((m) => (m.id === updated.id ? { ...m, ...updated } : m));
+}
+
+function rescueCardOf(rescue: RescueState | null): RescueCardViewState | null {
+  return rescue
+    ? {
+        title: "你可以這樣說",
+        suggestions: rescue.suggestions,
+        auditioningIndex: rescue.auditioningIndex,
+      }
+    : null;
+}
+
 function deriveViewState(core: InternalCoreState): ConversationViewState {
+  const inSideChat = core.thread === "brainstorm";
+  const main = inSideChat ? core.shelf : core;
   return {
     connectionStatus: core.connectionStatus,
     connectionNotice: core.connectionNotice,
@@ -1524,23 +1710,23 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     isRecordingLocked: core.isRecordingLocked,
     micLabel: resolveMicLabel(core),
     liveUserTranscript: core.liveUserTranscript,
-    messages: core.messages,
+    messages: main.messages,
     bannerMessage: core.bannerMessage,
     chineseRescueEnabled: core.chineseRescueEnabled,
     chineseRescueLabel: "即時切中文求救",
-    rescueCard: core.rescue
-      ? {
-          title: "你可以這樣說",
-          suggestions: core.rescue.suggestions,
-          auditioningIndex: core.rescue.auditioningIndex,
-        }
-      : null,
+    rescueCard: rescueCardOf(main.rescue),
     ttsSpeed: core.ttsSpeed,
     voiceId: core.voiceId,
-    canReplayLastReply: core.canReplayLastReply,
+    canReplayLastReply: main.canReplayLastReply,
     isReplayingLastReply: core.isReplayingLastReply,
     bubbleAssist: core.bubbleAssist,
-    sessionPhase: core.sessionPhase,
+    brainstorm: inSideChat
+      ? {
+          messages: core.messages,
+          rescueCard: rescueCardOf(core.rescue),
+          canReplayLastReply: core.canReplayLastReply,
+        }
+      : null,
     summaryPhase: core.summaryPhase,
     debrief: core.debrief,
   };

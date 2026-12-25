@@ -131,12 +131,21 @@ function mockPodcastPreparation(requestText: string): string {
       what_happened: "你帶著筆記來和 Alex 討論這集內容",
       your_goal: "用自己的話把重點和看法講清楚",
     },
+    lenses: [
+      { label: "the people side", hint: "Who knew, and who stayed quiet?", in_notes: true },
+      { label: "the money side", hint: "Who pays when it goes wrong?", in_notes: false },
+      { label: "the trust question", hint: "Can we trust what we cannot check?", in_notes: false },
+      { label: "the legal side", hint: "Who should be held responsible?", in_notes: false },
+      { label: "the history side", hint: "Has this happened before?", in_notes: false },
+    ],
     opening_question: "What stood out to you most in this episode?",
   });
 }
 
 function mockDebrief(requestText: string): string {
-  const said = [...requestText.matchAll(/^Learner: (.+)$/gm)].map((match) => match[1]!);
+  const learnerLines = (text: string) =>
+    [...text.matchAll(/^Learner: (.+)$/gm)].map((match) => match[1]!);
+  const said = learnerLines(requestText.split("<brainstorm>")[0]!);
   const upgrades = said
     .filter((line) => !/\p{Script=Han}/u.test(line))
     .slice(-2)
@@ -150,7 +159,7 @@ function mockDebrief(requestText: string): string {
       register: "casual",
     }));
   // The learner's own lines, so the outline is grounded here too
-  const lines = said
+  const lines = learnerLines(requestText)
     .filter((line) => !/\p{Script=Han}/u.test(line) && line.split(/\s+/).length >= 6)
     .map((line) => ({ text: line, said: line }));
   const example = lines.slice(1).find((line) => /for example|for instance/i.test(line.text));
@@ -168,6 +177,14 @@ const PODCAST_REPLIES = [
   "So the real issue is that nobody noticed until it was too late. Can you think of a company where that could happen?",
   "Right, so it's more about people than tools. What would a skeptic say to that?",
   "That makes sense, small habits add up. What would you change first on your own team?",
+];
+
+const PARTNER_OPENING =
+  "Let's find you something to say. We could look at the people side, so who stayed quiet, the money side, so who ends up paying, or the trust question, so can we rely on what we cannot check. Which one do you want to start with, or do you have your own?";
+const PARTNER_REPLIES = [
+  "Okay, let's stay there for a minute. What do you see when you look at it that way?",
+  "Somebody always notices first. Who do you think noticed here?",
+  "That one keeps coming back. What makes it matter to you?",
 ];
 
 const ROLEPLAY_REPLIES = [
@@ -198,6 +215,12 @@ export function mockScenarioReply(input: LlmStreamInput): string | null {
     return mockDebrief(lastMessage);
   }
   if (!input.systemPrompt.includes("<turn_anchor>")) return null;
+
+  if (input.systemPrompt.includes("<brainstorm_partner>")) {
+    if (input.systemPrompt.includes("opening_turn: yes")) return PARTNER_OPENING;
+    const spoken = input.messages.filter((message) => message.role === "user").length;
+    return PARTNER_REPLIES[spoken % PARTNER_REPLIES.length]!;
+  }
 
   if (input.systemPrompt.includes("<podcast_coach>")) {
     return input.systemPrompt.includes("opening_turn: yes")

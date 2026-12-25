@@ -120,8 +120,11 @@ export interface SpeakingOutline {
   conclusion: string;
 }
 
-/** A podcast discussion opens with a brainstorm, until the user has a view to develop. */
-export type SessionPhase = "brainstorm" | "discussion";
+/**
+ * Which conversation of a session something belongs to: the main one, or the brainstorm
+ * side chat of a podcast discussion. Left out means the main one.
+ */
+export type ConversationThread = "main" | "brainstorm";
 
 export interface SessionDebrief {
   /** One thing the user expressed clearly, in Traditional Chinese. */
@@ -153,21 +156,25 @@ export type ClientToGatewayMessage =
     }
   | {
       type: "turn.start";
+      thread?: ConversationThread;
       turnId: string;
       mode: RecordingGestureMode;
       sampleRateHz: number;
     }
   | {
       type: "turn.audio";
+      thread?: ConversationThread;
       turnId: string;
       pcmBase64: string;
     }
   | {
       type: "turn.stop";
+      thread?: ConversationThread;
       turnId: string;
     }
   | {
       type: "turn.cancel";
+      thread?: ConversationThread;
       turnId: string;
     }
   | {
@@ -176,6 +183,7 @@ export type ClientToGatewayMessage =
        * of `turnId`, `rewrite` targets what the user said in `turnId`.
        */
       type: "assist.request";
+      thread?: ConversationThread;
       requestId: string;
       turnId: string;
       kind: AssistKind;
@@ -196,6 +204,16 @@ export type ClientToGatewayMessage =
        * it, then says nothing more: that turn completes with an empty `assistantText`.
        */
       type: "session.summary_start";
+      requestId: string;
+    }
+  | {
+      /** Podcast coach: opens the brainstorm side chat, or goes on with it. */
+      type: "brainstorm.open";
+      requestId: string;
+    }
+  | {
+      /** Back to the main conversation. */
+      type: "brainstorm.close";
       requestId: string;
     }
   | {
@@ -223,23 +241,27 @@ export type GatewayToClientEvent =
     }
   | {
       type: "transcript.interim";
+      thread?: ConversationThread;
       turnId: string;
       text: string;
     }
   | {
       type: "transcript.final";
+      thread?: ConversationThread;
       turnId: string;
       text: string;
       sttFinalizeMs: number;
     }
   | {
       type: "assistant.text.delta";
+      thread?: ConversationThread;
       turnId: string;
       delta: string;
       snapshot: string;
     }
   | {
       type: "assistant.audio.chunk";
+      thread?: ConversationThread;
       turnId: string;
       sentenceIndex: number;
       chunkIndex: number;
@@ -249,6 +271,7 @@ export type GatewayToClientEvent =
     }
   | {
       type: "turn.completed";
+      thread?: ConversationThread;
       turnId: string;
       userText: string;
       assistantText: string;
@@ -257,11 +280,13 @@ export type GatewayToClientEvent =
   | {
       /** Friendly, non-blocking nudge that this session is a good length to wrap up. */
       type: "session.soft_limit";
+      thread?: ConversationThread;
       reason: "turns" | "duration";
       message: string;
     }
   | {
       type: "rescue.suggestions";
+      thread?: ConversationThread;
       turnId: string;
       userText: string;
       suggestions: RescueSuggestion[];
@@ -279,6 +304,7 @@ export type GatewayToClientEvent =
     }
   | {
       type: "assist.translation";
+      thread?: ConversationThread;
       requestId: string;
       turnId: string;
       /** Traditional Chinese translation of the AI reply. */
@@ -286,6 +312,7 @@ export type GatewayToClientEvent =
     }
   | {
       type: "assist.rewrite";
+      thread?: ConversationThread;
       requestId: string;
       turnId: string;
       /** One formal and one casual way to say what the user said. */
@@ -293,6 +320,7 @@ export type GatewayToClientEvent =
     }
   | {
       type: "assist.failed";
+      thread?: ConversationThread;
       requestId: string;
       turnId: string;
       kind: AssistKind;
@@ -312,9 +340,21 @@ export type GatewayToClientEvent =
       message: string;
     }
   | {
-      /** Podcast coach: sent when the conversation begins and when it moves on. */
-      type: "session.phase";
-      phase: SessionPhase;
+      /** The brainstorm partner's first line follows as a normal assistant stream. */
+      type: "brainstorm.opened";
+      requestId: string;
+      startedAt: string;
+      openingTurnId: string;
+    }
+  | {
+      type: "brainstorm.closed";
+      requestId: string;
+    }
+  | {
+      type: "brainstorm.failed";
+      requestId: string;
+      /** Friendly Traditional Chinese message, safe to show as is. */
+      message: string;
     }
   | {
       /** The coach's one-line invitation follows as a normal assistant stream. */
@@ -335,6 +375,7 @@ export type GatewayToClientEvent =
     }
   | {
       type: "turn.error";
+      thread?: ConversationThread;
       turnId?: string;
       code: VoiceErrorCode;
       message: string;

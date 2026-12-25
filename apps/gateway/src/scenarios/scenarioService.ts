@@ -124,6 +124,7 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
     systemPrompt: string;
     messages: ConversationMessage[];
     maxOutputTokens: number;
+    lightReasoning?: boolean;
   }): Promise<string> => {
     const abortController = new AbortController();
     activeCalls.add(abortController);
@@ -147,6 +148,7 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
         signal: abortController.signal,
         responseFormat: "json",
         maxOutputTokens: input.maxOutputTokens,
+        lightReasoning: input.lightReasoning,
       })) {
         if (abortController.signal.aborted) break;
         text += delta;
@@ -272,6 +274,8 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
               plan.rawNotes !== null
                 ? PODCAST_PREPARE_MAX_OUTPUT_TOKENS
                 : PREPARE_MAX_OUTPUT_TOKENS,
+            // Long thinking would use up the room the notes and angles need
+            lightReasoning: plan.rawNotes !== null,
           });
         } catch (error) {
           reportError("scenario generation", error);

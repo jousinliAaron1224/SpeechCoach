@@ -55,6 +55,8 @@ export interface ConversationPrompt {
   openingCue: string;
   /** When to suggest wrapping up, if not at the session's usual length. */
   softLimit?: SessionSoftLimit;
+  /** For long prompts: a reasoning model could otherwise think until there is no reply left. */
+  lightReasoning?: boolean;
   systemPromptFor(context: {
     /** 1 for the opening line, then one more for every reply. */
     turnNumber: number;
@@ -116,6 +118,10 @@ export interface VoiceTurnSession {
    */
   startTakeaway(input: { turnId: string; invitation: string }): Promise<void>;
   getTranscript(): ConversationTranscript;
+  /** Resolves once the AI is done with a line it is saying unprompted. */
+  openingSettled(): Promise<void>;
+  /** The conversation is under way, even if the user has not spoken in it yet. */
+  noteStarted(): void;
   auditionRescueSuggestion(input: {
     requestId: string;
     turnId: string;
@@ -372,6 +378,9 @@ export function createVoiceTurnSession(
         }
       }
 
+      if (!abortController.signal.aborted && assistantSnapshot.trim().length === 0) {
+        throw new Error("The model gave an empty reply");
+      }
       if (!abortController.signal.aborted) {
         const trailingSentence = chunker.flush();
         if (trailingSentence !== null) {
@@ -416,6 +425,7 @@ export function createVoiceTurnSession(
     /** Stands for the user's side in the history, so the model sees a well-formed conversation. */
     cue: string;
     openText: (signal: AbortSignal) => AsyncIterable<string>;
+    onGiven?: () => void;
   }): Promise<void> => {
     const { turnId, cue } = input;
     abortOpening();
@@ -445,6 +455,7 @@ export function createVoiceTurnSession(
       );
       transcript.push({ speaker: "partner", text: assistantText });
       assistantReplyCount += 1;
+      input.onGiven?.();
       const firstTokenAt = outcome.llmFirstTokenAt ?? startedAt;
       const firstSentenceAt = outcome.llmFirstSentenceAt ?? firstTokenAt;
       const firstAudioAt = outcome.ttsFirstAudioAt ?? firstSentenceAt;
@@ -640,6 +651,7 @@ export function createVoiceTurnSession(
         openText: (signal) =>
           providers.llm.streamReply({
             systemPrompt: systemPromptFor(userText),
+            lightReasoning: conversationPrompt?.lightReasoning,
             messages: candidateHistory,
             signal,
           }),
@@ -741,9 +753,11 @@ export function createVoiceTurnSession(
         openText: (signal) =>
           providers.llm.streamReply({
             systemPrompt: systemPromptFor(null),
+            lightReasoning: conversationPrompt?.lightReasoning,
             messages: [...history, { role: "user", content: cue }],
             signal,
           }),
+        onGiven: () => conversationPrompt?.replyGiven?.(),
       });
     },
 
@@ -759,6 +773,14 @@ export function createVoiceTurnSession(
           yield invitation;
         },
       });
+    },
+
+    async openingSettled() {
+      await opening?.done;
+    },
+
+    noteStarted() {
+      firstTurnStartedAt ??= now();
     },
 
     getTranscript() {

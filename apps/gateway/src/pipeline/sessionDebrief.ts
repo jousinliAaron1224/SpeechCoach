@@ -32,7 +32,8 @@ export const DEBRIEF_SYSTEM_PROMPT = [
   '"original": one continuous piece of a learner line, copied word for word, at most 30 words. Never quote the coach.',
   '"upgraded": the same idea the way a clear native speaker would actually say it out loud, as one complete sentence of at most 25 words. Not a written essay, no fancy vocabulary, no new ideas.',
   '"chinese_note": at most 30 characters in Traditional Chinese, saying what the new wording does better. Never use the words 錯誤, 不對, 不自然 or 中式英文.',
-  '"outline": the learner\'s own thinking put in order, so they can say it again. "said" is the shortest piece of a learner line that carries the idea, copied word for word, at most 25 words; never use the same piece twice. "text" is that same idea in one plain English sentence they could say out loud, at most 25 words, keeping their key words.',
+  "A <brainstorm> block, when there is one, holds what the learner said while thinking out loud elsewhere. It is for the outline only: never use it for strength or upgrades.",
+  '"outline": the learner\'s own thinking put in order, so they can say it again. "said" is the shortest piece of a learner line, from the transcript or the brainstorm, that carries the idea, copied word for word, at most 25 words; never use the same piece twice. "text" is that same idea in one plain English sentence they could say out loud, at most 25 words, keeping their key words.',
   `Outline parts, in this order: one main_point, their overall position on the topic; 1 to ${MAX_OUTLINE_LINES} reasons they gave; 0 to ${MAX_OUTLINE_LINES} examples, concrete things they mentioned; one conclusion only if they said where they ended up.`,
   "Outline rules: use only what the learner said, never what only the coach said, and never add a reason, example or conclusion of your own. If they changed their mind, use their latest view. Something that happened is an example, not also a reason. Write the outline whenever the learner said what they think about the topic. It is an empty array only when they never did, for example when they only said they liked the episode.",
 ].join(" ");
@@ -52,15 +53,31 @@ export const DEBRIEF_FAILURE_MESSAGES = {
   unavailable: "覆盤暫時產生不出來，請再試一次。",
 } as const;
 
-export function buildDebriefRequest(transcript: ConversationTranscript): string {
+/** What a debrief looks back at. */
+export interface DebriefSource extends ConversationTranscript {
+  /** The learner's own lines in the brainstorm side chat; they only feed the outline. */
+  brainstorm?: readonly string[];
+}
+
+export function buildDebriefRequest(transcript: DebriefSource): string {
   const conversation = transcript.lines
     .map((line) => `${line.speaker === "learner" ? "Learner" : "Coach"}: ${line.text}`)
+    .join("\n")
+    .slice(-MAX_TRANSCRIPT_CHARS);
+  const brainstorm = (transcript.brainstorm ?? [])
+    .map((line) => `Learner: ${line}`)
     .join("\n")
     .slice(-MAX_TRANSCRIPT_CHARS);
   return [
     `<transcript>\n${conversation}\n</transcript>`,
     ...(transcript.takeaway !== null
       ? [`<takeaway>\n${transcript.takeaway.slice(0, MAX_TRANSCRIPT_CHARS)}\n</takeaway>`]
+      : []),
+    ...(brainstorm
+      ? [
+          `<brainstorm>\n${brainstorm}\n</brainstorm>`,
+          "The outline draws on the brainstorm as much as on the transcript: the main_point is the clearest opinion the learner gave in either. Otherwise the brainstorm was private. The strength must be about something in the transcript or takeaway, and must not mention anything said only in the brainstorm.",
+        ]
       : []),
   ].join("\n");
 }
@@ -119,7 +136,7 @@ function parseOutline(value: unknown, learnerLines: readonly string[]): Speaking
  */
 export function parseSessionDebrief(
   raw: string,
-  transcript: ConversationTranscript,
+  transcript: DebriefSource,
 ): SessionDebrief | null {
   const json = extractJsonObject(raw);
   if (!json) return null;
@@ -151,9 +168,10 @@ export function parseSessionDebrief(
       register: isExpressionRegister(entry.register) ? entry.register : "casual",
     });
   }
+  const allLines = [...learnerLines, ...(transcript.brainstorm ?? []).map(wordsOf)];
   const outline =
-    spokenLength(learnerLines.join(" ")) >= MIN_WORDS_FOR_OUTLINE
-      ? parseOutline(json.outline, learnerLines)
+    spokenLength(allLines.join(" ")) >= MIN_WORDS_FOR_OUTLINE
+      ? parseOutline(json.outline, allLines)
       : null;
   return { strength, upgrades, ...(outline ? { outline } : {}) };
 }
@@ -171,7 +189,7 @@ export interface CreateSessionDebriefOptions {
 
 export interface SessionDebriefService {
   /** Always answers with exactly one event carrying `requestId`, unless closed or reset meanwhile. */
-  request(input: { requestId: string; transcript: ConversationTranscript }): Promise<void>;
+  request(input: { requestId: string; transcript: DebriefSource }): Promise<void>;
   /** Always ends with `rescue.audio.completed`, unless a newer audition took over. */
   audition(input: { requestId: string; upgradeIndex: number }): Promise<void>;
   stopAudition(): void;
@@ -242,7 +260,7 @@ export function createSessionDebrief(options: CreateSessionDebriefOptions): Sess
     }
   };
 
-  const generate = async (transcript: ConversationTranscript): Promise<SessionDebrief | null> => {
+  const generate = async (transcript: DebriefSource): Promise<SessionDebrief | null> => {
     const owner = conversation;
     try {
       // One retry when the answer cannot be read; errors and timeouts fail right away
@@ -286,8 +304,9 @@ export function createSessionDebrief(options: CreateSessionDebriefOptions): Sess
         });
         return;
       }
-      if (current?.lineCount !== transcript.lines.length) {
-        current = { lineCount: transcript.lines.length, result: generate(transcript) };
+      const lineCount = transcript.lines.length + (transcript.brainstorm?.length ?? 0);
+      if (current?.lineCount !== lineCount) {
+        current = { lineCount, result: generate(transcript) };
       }
       const asked = current;
       const debrief = await asked.result;

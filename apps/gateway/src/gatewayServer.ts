@@ -4,13 +4,14 @@ import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
 import type {
   ClientToGatewayMessage,
+  ConversationThread,
   GatewayToClientEvent,
-  SessionPhase,
 } from "@speechcoach/protocol";
 import {
   isExpressionRegister,
   isTtsSpeed,
   isVoiceId,
+  voiceGenderOf,
   type SessionPreferences,
 } from "@speechcoach/protocol";
 import {
@@ -18,6 +19,7 @@ import {
   type MemoryScenarioStore,
 } from "./persistence/memoryScenarioStore.js";
 import type { GatewayGuardrails } from "./guardrails.js";
+import { voiceIdFor } from "./personas/index.js";
 import {
   createSessionRecorder,
   type SessionRecorder,
@@ -30,12 +32,14 @@ import { createBubbleAssist } from "./pipeline/bubbleAssist.js";
 import { createExpressionSaver } from "./pipeline/expressionSaver.js";
 import { DEBRIEF_FAILURE_MESSAGES, createSessionDebrief } from "./pipeline/sessionDebrief.js";
 import { createTurnMemory } from "./pipeline/turnMemory.js";
-import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
+import { createVoiceTurnSession, type VoiceTurnSession } from "./pipeline/voiceTurnSession.js";
 import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
 import {
   PODCAST_SUMMARY_INVITATION,
+  createBrainstormPrompt,
   createConversationPrompt,
   createPodcastPrompt,
+  type BrainstormPrompt,
   type PodcastPrompt,
 } from "./scenarios/conversationPrompt.js";
 import {
@@ -96,7 +100,15 @@ export function attachGatewayConnection(
   /** The conversation is one with the podcast coach: it has a takeaway and a debrief. */
   let podcastSession = false;
   let podcastPrompt: PodcastPrompt | null = null;
-  let announcedPhase: SessionPhase | null = null;
+  let podcastScenario: PreparedScenario | null = null;
+  /** The unscripted takeaway was asked for: from here on there is no side chat. */
+  let wrappingUp = false;
+  /** The brainstorm side chat of this conversation, made when it is first opened. */
+  let sideChat: { session: VoiceTurnSession; prompt: BrainstormPrompt } | null = null;
+  let sideChatOpeningTurnId: string | null = null;
+  let sideChatOpen = false;
+  const sideTurnIds = new Set<string>();
+  const sideTurnMemory = createTurnMemory();
   /** Recorders of earlier conversations on this connection, still finishing their writes. */
   const retiringRecorders: Array<Promise<void>> = [];
   let signedInUser: AuthenticatedUser | null = null;
@@ -114,12 +126,10 @@ export function attachGatewayConnection(
     send(JSON.stringify(event));
   };
 
-  /** Tells the client which stretch of a podcast discussion it is in, whenever that changes. */
-  const announcePhase = () => {
-    const phase = podcastPrompt?.phase() ?? null;
-    if (phase === null || phase === announcedPhase) return;
-    announcedPhase = phase;
-    sendEvent({ type: "session.phase", phase });
+  /** Side-chat events never reach the main conversation's memory or its record. */
+  const sendSideEvent = (event: GatewayToClientEvent) => {
+    sideTurnMemory.observe(event);
+    send(JSON.stringify({ ...event, thread: "brainstorm" }));
   };
 
   const rejectSession = (
@@ -140,11 +150,7 @@ export function attachGatewayConnection(
 
   const session = createVoiceTurnSession({
     providers,
-    onEvent(event) {
-      sendEvent(event);
-      // Only between turns, so the user is never cut off
-      if (event.type === "turn.completed") announcePhase();
-    },
+    onEvent: sendEvent,
     voice,
     onInternalError({ turnId, code, error }) {
       console.error("[speechcoach-gateway] turn pipeline error:", {
@@ -156,10 +162,18 @@ export function attachGatewayConnection(
     },
   });
 
+  /** The conversation a turn was spoken in. */
+  const sessionOfTurn = (turnId: string): VoiceTurnSession =>
+    sideTurnIds.has(turnId) && sideChat ? sideChat.session : session;
+
   const bubbleAssist = createBubbleAssist({
     llm: providers.llm,
-    turns: turnMemory,
-    onEvent: sendEvent,
+    turns: { get: (turnId) => turnMemory.get(turnId) ?? sideTurnMemory.get(turnId) },
+    onEvent(event) {
+      const isSideTurn = "turnId" in event && event.turnId && sideTurnMemory.get(event.turnId);
+      if (isSideTurn) sendSideEvent(event);
+      else sendEvent(event);
+    },
     onInternalError({ turnId, kind, error }) {
       console.error("[speechcoach-gateway] bubble assist error:", {
         sessionId,
@@ -286,7 +300,8 @@ export function attachGatewayConnection(
     podcastSession = prepared.plan.personaId === "podcast_coach";
     debrief.reset();
     podcastPrompt = podcastSession ? createPodcastPrompt(prepared) : null;
-    announcedPhase = null;
+    podcastScenario = podcastSession ? prepared : null;
+    dropSideChat();
     session.resetConversation(podcastPrompt ?? createConversationPrompt(prepared));
     session.setVoiceOutput({ voiceId: prepared.voiceId });
     if (persistence && signedInUser) {
@@ -307,8 +322,86 @@ export function attachGatewayConnection(
       trainingMode: prepared.plan.trainingMode,
       voiceId: prepared.voiceId,
     });
-    announcePhase();
     void session.speakOpening({ turnId: openingTurnId });
+  };
+
+  /** A new conversation, or the end of this one: nothing of the side chat is kept. */
+  const dropSideChat = () => {
+    wrappingUp = false;
+    sideChatOpen = false;
+    sideChatOpeningTurnId = null;
+    sideTurnIds.clear();
+    void sideChat?.session.close();
+    sideChat = null;
+  };
+
+  const createSideChat = (scenario: PreparedScenario) => {
+    const prompt = createBrainstormPrompt(scenario);
+    const sideSession = createVoiceTurnSession({
+      providers,
+      onEvent: sendSideEvent,
+      chineseRescueEnabled: session.isChineseRescueEnabled(),
+      onInternalError({ turnId, code, error }) {
+        console.error("[speechcoach-gateway] brainstorm turn error:", {
+          sessionId,
+          turnId,
+          code,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    });
+    sideSession.resetConversation(prompt);
+    // Same accent as the coach but the other voice, so the two are easy to tell apart
+    const { voiceId, speakingRate } = session.getVoiceOutput() ?? {};
+    const coachGender = voiceGenderOf(voiceId ?? scenario.voiceId);
+    sideSession.setVoiceOutput({
+      voiceId: voiceIdFor(scenario.plan.accent, coachGender === "male" ? "female" : "male"),
+      ...(speakingRate !== undefined ? { speakingRate } : {}),
+    });
+    return { session: sideSession, prompt };
+  };
+
+  const openSideChat = async (requestId: string) => {
+    const scenario = podcastScenario;
+    // The coach's opening line finishes first, so the partner has read it
+    if (scenario) await session.openingSettled();
+    if (closed) return;
+    if (
+      !sessionOpen ||
+      !scenario ||
+      scenario !== podcastScenario ||
+      wrappingUp ||
+      currentTurnId !== null
+    ) {
+      sendEvent({
+        type: "brainstorm.failed",
+        requestId,
+        message: "現在還不能開始腦力激盪，請稍後再試。",
+      });
+      return;
+    }
+    sideChat ??= createSideChat(scenario);
+    session.noteStarted();
+    sideChat.prompt.beginVisit(session.getTranscript().lines);
+    sideChatOpen = true;
+    const openingTurnId = `brainstorm-${randomUUID()}`;
+    sideChatOpeningTurnId = openingTurnId;
+    sideTurnIds.add(openingTurnId);
+    sendEvent({
+      type: "brainstorm.opened",
+      requestId,
+      startedAt: new Date().toISOString(),
+      openingTurnId,
+    });
+    void sideChat.session.speakOpening({ turnId: openingTurnId });
+  };
+
+  /** Back to the main conversation, which has been waiting; the coach says nothing new. */
+  const leaveSideChat = () => {
+    if (!sideChat || !sideChatOpen) return;
+    sideChatOpen = false;
+    if (sideChatOpeningTurnId) sideChat.session.cancelTurn(sideChatOpeningTurnId);
+    podcastPrompt?.setSideChatIdeas(sideChat.prompt.summary());
   };
 
   const startSummary = (requestId: string) => {
@@ -322,6 +415,8 @@ export function attachGatewayConnection(
       });
       return;
     }
+    leaveSideChat();
+    wrappingUp = true;
     currentTurnId = null;
     const promptTurnId = `summary-${randomUUID()}`;
     sendEvent({ type: "session.summary_ready", requestId, promptTurnId });
@@ -340,12 +435,19 @@ export function attachGatewayConnection(
       });
       return;
     }
-    void debrief.request({ requestId, transcript: session.getTranscript() });
+    const brainstorm = (sideChat?.session.getTranscript().lines ?? [])
+      .filter((line) => line.speaker === "learner")
+      .map((line) => line.text);
+    void debrief.request({
+      requestId,
+      transcript: { ...session.getTranscript(), brainstorm },
+    });
   };
 
   const applyPreferences = (preferences: SessionPreferences) => {
     if (preferences.chineseRescueEnabled !== undefined) {
       session.setChineseRescueEnabled(preferences.chineseRescueEnabled);
+      sideChat?.session.setChineseRescueEnabled(preferences.chineseRescueEnabled);
     }
     if (preferences.ttsSpeed !== undefined || preferences.voiceId !== undefined) {
       session.setVoiceOutput({
@@ -356,6 +458,10 @@ export function attachGatewayConnection(
           ? { voiceId: preferences.voiceId }
           : {}),
       });
+    }
+    // The partner keeps its own voice
+    if (preferences.ttsSpeed !== undefined) {
+      sideChat?.session.setVoiceOutput({ speakingRate: preferences.ttsSpeed });
     }
   };
 
@@ -426,7 +532,7 @@ export function attachGatewayConnection(
           const chunk = payload;
           const activeId = currentTurnId;
           controlQueue = controlQueue.then(() => {
-            session.pushAudio(activeId, chunk);
+            sessionOfTurn(activeId).pushAudio(activeId, chunk);
           });
         }
         return;
@@ -462,7 +568,7 @@ export function attachGatewayConnection(
         }
         case "rescue.audition": {
           if (!sessionOpen) break;
-          void session.auditionRescueSuggestion({
+          void sessionOfTurn(parsed.turnId).auditionRescueSuggestion({
             requestId: parsed.requestId,
             turnId: parsed.turnId,
             suggestionIndex: parsed.suggestionIndex,
@@ -487,6 +593,18 @@ export function attachGatewayConnection(
         case "session.summary_start": {
           // Queued: a reply still being written finishes first
           controlQueue = controlQueue.then(() => startSummary(parsed.requestId));
+          break;
+        }
+        case "brainstorm.open": {
+          // Queued: a turn still being answered finishes first
+          controlQueue = controlQueue.then(() => openSideChat(parsed.requestId));
+          break;
+        }
+        case "brainstorm.close": {
+          controlQueue = controlQueue.then(() => {
+            leaveSideChat();
+            sendEvent({ type: "brainstorm.closed", requestId: parsed.requestId });
+          });
           break;
         }
         case "session.debrief.request": {
@@ -532,12 +650,23 @@ export function attachGatewayConnection(
         case "turn.start": {
           currentTurnId = parsed.turnId;
           debrief.stopAudition();
+          if (parsed.thread === "brainstorm") sideTurnIds.add(parsed.turnId);
           controlQueue = controlQueue.then(() => {
             if (!sessionOpen) {
               rejectSession("AUTH_REQUIRED", "請先登入後再開始對話。");
               return;
             }
-            return session.startTurn({
+            if (parsed.thread === "brainstorm" && !sideChatOpen) {
+              sendSideEvent({
+                type: "turn.error",
+                turnId: parsed.turnId,
+                code: "INVALID_MESSAGE",
+                message: "發生了一點問題，請再試一次。",
+                recoverable: true,
+              });
+              return;
+            }
+            return sessionOfTurn(parsed.turnId).startTurn({
               turnId: parsed.turnId,
               sampleRateHz: parsed.sampleRateHz,
             });
@@ -547,7 +676,7 @@ export function attachGatewayConnection(
         case "turn.audio": {
           const pcmBytes = new Uint8Array(Buffer.from(parsed.pcmBase64, "base64"));
           controlQueue = controlQueue.then(() => {
-            session.pushAudio(parsed.turnId, pcmBytes);
+            sessionOfTurn(parsed.turnId).pushAudio(parsed.turnId, pcmBytes);
           });
           break;
         }
@@ -557,7 +686,7 @@ export function attachGatewayConnection(
             currentTurnId = null;
           }
           controlQueue = controlQueue.then(() =>
-            session.stopTurn({ turnId: stoppingTurnId }),
+            sessionOfTurn(stoppingTurnId).stopTurn({ turnId: stoppingTurnId }),
           );
           break;
         }
@@ -565,7 +694,7 @@ export function attachGatewayConnection(
           if (currentTurnId === parsed.turnId) {
             currentTurnId = null;
           }
-          session.cancelTurn(parsed.turnId);
+          sessionOfTurn(parsed.turnId).cancelTurn(parsed.turnId);
           break;
         }
       }
@@ -582,6 +711,7 @@ export function attachGatewayConnection(
         debrief.close();
         scenarioService.close();
         const pendingSaves = expressionSaver.close();
+        await sideChat?.session.close();
         await session.close();
         await recorder?.close();
         await Promise.allSettled(retiringRecorders);
@@ -774,7 +904,8 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
       if (
         !isRequestId(msg.requestId) ||
         typeof msg.turnId !== "string" ||
-        (msg.kind !== "translation" && msg.kind !== "rewrite")
+        (msg.kind !== "translation" && msg.kind !== "rewrite") ||
+        !isThread(msg.thread)
       ) {
         return null;
       }
@@ -804,6 +935,8 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
       };
     case "session.summary_start":
     case "session.debrief.request":
+    case "brainstorm.open":
+    case "brainstorm.close":
       if (!isRequestId(msg.requestId)) return null;
       return { type: msg.type, requestId: msg.requestId };
     case "debrief.audition":
@@ -861,12 +994,14 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
       if (
         typeof msg.turnId !== "string" ||
         (msg.mode !== "hold" && msg.mode !== "tap") ||
-        typeof msg.sampleRateHz !== "number"
+        typeof msg.sampleRateHz !== "number" ||
+        !isThread(msg.thread)
       ) {
         return null;
       }
       return {
         type: "turn.start",
+        ...(msg.thread !== undefined ? { thread: msg.thread } : {}),
         turnId: msg.turnId,
         mode: msg.mode,
         sampleRateHz: msg.sampleRateHz,
@@ -902,6 +1037,10 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
 const MAX_REQUEST_ID_CHARS = 128;
 /** Far beyond the description box; only refuses abusive payloads. */
 const MAX_CHARACTER_MESSAGE_CHARS = 4000;
+
+function isThread(value: unknown): value is ConversationThread | undefined {
+  return value === undefined || value === "main" || value === "brainstorm";
+}
 
 function isRequestId(value: unknown): value is string {
   return (
