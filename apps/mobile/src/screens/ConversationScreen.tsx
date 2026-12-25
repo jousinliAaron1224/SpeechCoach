@@ -22,13 +22,17 @@ import {
   ConversationTopBar,
   MessageList,
   NoticeBanner,
+  PRACTICE_STRIP_HEIGHT,
   PlaybackActions,
+  PracticeStrip,
+  SessionEndSheet,
 } from "../ui/conversation";
 import { useBubbleAssistExtras } from "../ui/conversation/useBubbleAssistExtras";
 import { DevTelemetryHud } from "../ui/dev";
 import { RescueSheet } from "../ui/rescue/RescueSheet";
 import { colors, sizes, spacing } from "../ui/theme";
 import { VoiceDock } from "../ui/voice/VoiceDock";
+import { CoachDebriefScreen } from "./CoachDebriefScreen";
 import { SettingsSheet } from "./SettingsSheet";
 
 export interface ConversationScreenProps {
@@ -46,7 +50,13 @@ export interface ConversationScreenProps {
   characterVoiceId?: string | null;
   /** "我的收藏", opened from the settings sheet; null without an account backend. */
   savedExpressions?: SavedExpressionsStore | null;
+  /** The podcast notes to glance at. */
+  notes?: readonly string[];
+  /** 結束 leads to the takeaway or the coach's debrief. */
+  endsWithDebrief?: boolean;
 }
+
+const NO_NOTES: readonly string[] = [];
 
 // First-frame guesses, replaced as soon as the bar and the dock report their real
 // heights; they only keep the first paint from starting underneath them.
@@ -62,6 +72,8 @@ export function ConversationScreen({
   onExit,
   characterVoiceId,
   savedExpressions = null,
+  notes = NO_NOTES,
+  endsWithDebrief = false,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const state = useSyncExternalStore(
@@ -79,6 +91,7 @@ export function ConversationScreen({
   const renderBubbleExtras = useBubbleAssistExtras(controller, state.bubbleAssist);
 
   const [settingsVisible, setSettingsVisible] = useState(false);
+  const [endChoiceVisible, setEndChoiceVisible] = useState(false);
   const [devPanelVisible, setDevPanelVisible] = useState(false);
 
   const [topBarHeight, setTopBarHeight] = useState(
@@ -119,6 +132,29 @@ export function ConversationScreen({
   const listBottomPadding =
     dockHeight + (state.rescueCard ? rescueSheetHeight : 0);
 
+  if (state.debrief) {
+    return (
+      <CoachDebriefScreen
+        controller={controller}
+        view={state.debrief}
+        bubbleAssist={state.bubbleAssist}
+        onDone={onExit}
+      />
+    );
+  }
+
+  const inTakeaway = state.summaryPhase === "active";
+  const showStrip = notes.length > 0 || inTakeaway;
+  const headerHeight = topBarHeight + (showStrip ? PRACTICE_STRIP_HEIGHT : 0);
+  const hasSpoken = state.messages.some(
+    (message) => message.role === "user" && !message.isRescueTurn,
+  );
+  const chooseEnding = () => {
+    // The takeaway was already chosen; ending it early goes to the debrief
+    if (state.summaryPhase !== "off") controller.requestDebrief();
+    else setEndChoiceVisible(true);
+  };
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -127,7 +163,7 @@ export function ConversationScreen({
         <AvatarStage
           gender={voiceGenderOf(characterVoiceId ?? state.voiceId)}
           phase={state.phase}
-          topPadding={topBarHeight + noticeHeight}
+          topPadding={headerHeight + noticeHeight}
           bottomPadding={dockHeight + sizes.minTouchTarget}
         />
       ) : (
@@ -140,7 +176,7 @@ export function ConversationScreen({
           ttsSpeed={state.ttsSpeed}
           onReplayLastReply={controller.replayLastReply}
           onSelectTtsSpeed={controller.setTtsSpeed}
-          topPadding={topBarHeight + noticeHeight}
+          topPadding={headerHeight + noticeHeight}
           bottomPadding={listBottomPadding}
           renderBubbleExtras={renderBubbleExtras}
         />
@@ -166,6 +202,8 @@ export function ConversationScreen({
         chineseRescueEnabled={state.chineseRescueEnabled}
         onToggleChineseRescue={controller.setChineseRescueEnabled}
         onOpenSettings={openSettings}
+        onEnd={endsWithDebrief && hasSpoken ? chooseEnding : undefined}
+        endDisabled={state.phase === "recording" || state.phase === "processing"}
         displayMode={displayMode}
         onToggleDisplayMode={displayModeStore.toggle}
         onSecretGesture={toggleDevPanel}
@@ -174,7 +212,7 @@ export function ConversationScreen({
 
       <View
         onLayout={handleNoticeLayout}
-        style={[styles.notice, { top: topBarHeight }]}
+        style={[styles.notice, { top: headerHeight }]}
       >
         <NoticeBanner
           connectionNotice={state.connectionNotice}
@@ -183,13 +221,22 @@ export function ConversationScreen({
         />
       </View>
 
+      {showStrip ? (
+        <PracticeStrip
+          notes={notes}
+          topOffset={topBarHeight}
+          takeaway={inTakeaway}
+          recording={state.phase === "recording"}
+        />
+      ) : null}
+
       {/* Under the dock in the stack, so the dock's swipe hints are never covered. */}
       <RescueSheet
         card={state.rescueCard}
         onAudition={controller.auditionRescueSuggestion}
         onDismiss={controller.dismissRescueCard}
         bottomOffset={dockHeight}
-        topOffset={topBarHeight}
+        topOffset={headerHeight}
         onLayoutHeight={setRescueSheetHeight}
       />
 
@@ -218,6 +265,19 @@ export function ConversationScreen({
           onClose={closeDevPanel}
         />
       ) : null}
+
+      <SessionEndSheet
+        visible={endChoiceVisible}
+        onClose={() => setEndChoiceVisible(false)}
+        onSummary={() => {
+          setEndChoiceVisible(false);
+          controller.startSummary();
+        }}
+        onDebrief={() => {
+          setEndChoiceVisible(false);
+          controller.requestDebrief();
+        }}
+      />
 
       <SettingsSheet
         visible={settingsVisible}

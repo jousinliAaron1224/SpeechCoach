@@ -53,12 +53,23 @@ const SOFT_LIMIT_MESSAGE =
 export interface ConversationPrompt {
   /** Sent as the user message of the opening line; never shown or stored. */
   openingCue: string;
+  /** When to suggest wrapping up, if not at the session's usual length. */
+  softLimit?: SessionSoftLimit;
   systemPromptFor(context: {
     /** 1 for the opening line, then one more for every reply. */
     turnNumber: number;
     /** What the learner just said; null for the opening line. */
     userText: string | null;
+    /** Everything both sides said before that, oldest first. */
+    said: readonly string[];
   }): string;
+}
+
+/** What was said in this conversation, for a look back at its end. */
+export interface ConversationTranscript {
+  lines: ReadonlyArray<{ speaker: "learner" | "partner"; text: string }>;
+  /** The learner's unscripted takeaway, once given; also the last learner line. */
+  takeaway: string | null;
 }
 
 export interface CreateVoiceTurnSessionOptions {
@@ -97,6 +108,12 @@ export interface VoiceTurnSession {
    * (`assistant.text.delta`, `assistant.audio.chunk`, `turn.completed`).
    */
   speakOpening(input: { turnId: string }): Promise<void>;
+  /**
+   * The AI says `invitation` word for word, then only listens: the user's next turn is
+   * transcribed and completes with an empty reply.
+   */
+  startTakeaway(input: { turnId: string; invitation: string }): Promise<void>;
+  getTranscript(): ConversationTranscript;
   auditionRescueSuggestion(input: {
     requestId: string;
     turnId: string;
@@ -132,12 +149,16 @@ export function createVoiceTurnSession(
   let conversationPrompt: ConversationPrompt | null = null;
   /** Replies the AI has given in this conversation, the opening line included. */
   let assistantReplyCount = 0;
+  let transcript: Array<ConversationTranscript["lines"][number]> = [];
+  let takeaway: string | null = null;
+  /** The next turn the user finishes is their takeaway. */
+  let awaitingTakeaway = false;
   let activeTurn: ActiveTurnState | null = null;
   let voice: VoiceOutputOptions | undefined = options.voice;
   let chineseRescueEnabled = options.chineseRescueEnabled ?? false;
   let latestRescueTurn: RescueTurnState | null = null;
   let auditionAbortController: AbortController | null = null;
-  const softLimit = options.softLimit ?? DEFAULT_SESSION_SOFT_LIMIT;
+  const defaultSoftLimit = options.softLimit ?? DEFAULT_SESSION_SOFT_LIMIT;
   let completedTurnCount = 0;
   let firstTurnStartedAt: number | null = null;
   let softLimitNotified = false;
@@ -146,11 +167,16 @@ export function createVoiceTurnSession(
 
   const systemPromptFor = (userText: string | null) =>
     conversationPrompt
-      ? conversationPrompt.systemPromptFor({ turnNumber: assistantReplyCount + 1, userText })
+      ? conversationPrompt.systemPromptFor({
+          turnNumber: assistantReplyCount + 1,
+          userText,
+          said: transcript.map((line) => line.text),
+        })
       : systemPrompt;
 
   const notifySoftLimitIfReached = () => {
     if (softLimitNotified || firstTurnStartedAt === null) return;
+    const softLimit = conversationPrompt?.softLimit ?? defaultSoftLimit;
     const reason =
       completedTurnCount >= softLimit.maxTurns
         ? "turns"
@@ -208,8 +234,8 @@ export function createVoiceTurnSession(
   /** Streams one AI reply as text deltas and sentence-by-sentence audio. */
   const streamAssistantReply = async (input: {
     turnId: string;
-    systemPrompt: string;
-    messages: ConversationMessage[];
+    /** Opens the text of the reply: the model's answer, or a fixed line. */
+    openText: (signal: AbortSignal) => AsyncIterable<string>;
     abortController: AbortController;
   }): Promise<ReplyOutcome> => {
     const { turnId, abortController } = input;
@@ -325,11 +351,7 @@ export function createVoiceTurnSession(
     })();
 
     try {
-      for await (const delta of providers.llm.streamReply({
-        systemPrompt: input.systemPrompt,
-        messages: input.messages,
-        signal: abortController.signal,
-      })) {
+      for await (const delta of input.openText(abortController.signal)) {
         if (abortController.signal.aborted) break;
         if (delta.length === 0) continue;
         if (llmFirstTokenAt === null) {
@@ -384,6 +406,63 @@ export function createVoiceTurnSession(
       llmFirstSentenceAt,
       ttsFirstAudioAt,
     };
+  };
+
+  /** The AI speaks with nothing said by the user: the opening line, or a fixed invitation. */
+  const speakUnprompted = async (input: {
+    turnId: string;
+    /** Stands for the user's side in the history, so the model sees a well-formed conversation. */
+    cue: string;
+    openText: (signal: AbortSignal) => AsyncIterable<string>;
+  }): Promise<void> => {
+    const { turnId, cue } = input;
+    abortOpening();
+    const abortController = new AbortController();
+    let finish: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const current = { turnId, abortController, done };
+    opening = current;
+    const startedAt = now();
+    try {
+      const outcome = await streamAssistantReply({
+        turnId,
+        openText: input.openText,
+        abortController,
+      });
+      if (outcome.status === "aborted") return;
+      if (outcome.status === "failed") {
+        emitRecoverableFailure(turnId, outcome.code, outcome.error);
+        return;
+      }
+      const { assistantText } = outcome;
+      history.push(
+        { role: "user", content: cue },
+        { role: "assistant", content: assistantText },
+      );
+      transcript.push({ speaker: "partner", text: assistantText });
+      assistantReplyCount += 1;
+      const firstTokenAt = outcome.llmFirstTokenAt ?? startedAt;
+      const firstSentenceAt = outcome.llmFirstSentenceAt ?? firstTokenAt;
+      const firstAudioAt = outcome.ttsFirstAudioAt ?? firstSentenceAt;
+      onEvent({
+        type: "turn.completed",
+        turnId,
+        userText: "",
+        assistantText,
+        metrics: {
+          sttFinalizeMs: 0,
+          llmFirstTokenMs: Math.max(0, Math.round(firstTokenAt - startedAt)),
+          llmFirstSentenceMs: Math.max(0, Math.round(firstSentenceAt - startedAt)),
+          ttsFirstAudioMs: Math.max(0, Math.round(firstAudioAt - firstSentenceAt)),
+          gatewayTtfaMs: Math.max(0, Math.round(firstAudioAt - startedAt)),
+        },
+      });
+    } finally {
+      if (opening === current) opening = null;
+      finish();
+    }
   };
 
   return {
@@ -479,6 +558,27 @@ export function createVoiceTurnSession(
         return;
       }
 
+      if (awaitingTakeaway) {
+        awaitingTakeaway = false;
+        takeaway = userText;
+        if (activeTurn?.turnId === turnId) activeTurn = null;
+        transcript.push({ speaker: "learner", text: userText });
+        onEvent({
+          type: "turn.completed",
+          turnId,
+          userText,
+          assistantText: "",
+          metrics: {
+            sttFinalizeMs,
+            llmFirstTokenMs: 0,
+            llmFirstSentenceMs: 0,
+            ttsFirstAudioMs: 0,
+            gatewayTtfaMs: 0,
+          },
+        });
+        return;
+      }
+
       const candidateHistory: ConversationMessage[] = [
         ...history,
         { role: "user", content: userText },
@@ -535,8 +635,12 @@ export function createVoiceTurnSession(
 
       const outcome = await streamAssistantReply({
         turnId,
-        systemPrompt: systemPromptFor(userText),
-        messages: candidateHistory,
+        openText: (signal) =>
+          providers.llm.streamReply({
+            systemPrompt: systemPromptFor(userText),
+            messages: candidateHistory,
+            signal,
+          }),
         abortController: turn.abortController,
       });
 
@@ -554,6 +658,10 @@ export function createVoiceTurnSession(
       history.push(
         { role: "user", content: userText },
         { role: "assistant", content: assistantText },
+      );
+      transcript.push(
+        { speaker: "learner", text: userText },
+        { speaker: "partner", text: assistantText },
       );
       assistantReplyCount += 1;
 
@@ -611,6 +719,9 @@ export function createVoiceTurnSession(
       stopAudition();
       abortOpening();
       history.length = 0;
+      transcript = [];
+      takeaway = null;
+      awaitingTakeaway = false;
       conversationPrompt = prompt;
       assistantReplyCount = 0;
       latestRescueTurn = null;
@@ -619,56 +730,36 @@ export function createVoiceTurnSession(
       softLimitNotified = false;
     },
 
-    async speakOpening({ turnId }) {
-      abortOpening();
-      const abortController = new AbortController();
-      let finish: () => void = () => {};
-      const done = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      const current = { turnId, abortController, done };
-      opening = current;
+    speakOpening({ turnId }) {
       const cue = conversationPrompt?.openingCue ?? "[Start the conversation.]";
-      const startedAt = now();
-      try {
-        const outcome = await streamAssistantReply({
-          turnId,
-          systemPrompt: systemPromptFor(null),
-          messages: [...history, { role: "user", content: cue }],
-          abortController,
-        });
-        if (outcome.status === "aborted") return;
-        if (outcome.status === "failed") {
-          emitRecoverableFailure(turnId, outcome.code, outcome.error);
-          return;
-        }
-        const { assistantText } = outcome;
-        // The cue stays in the history so the model sees a well-formed conversation
-        history.push(
-          { role: "user", content: cue },
-          { role: "assistant", content: assistantText },
-        );
-        assistantReplyCount += 1;
-        const firstTokenAt = outcome.llmFirstTokenAt ?? startedAt;
-        const firstSentenceAt = outcome.llmFirstSentenceAt ?? firstTokenAt;
-        const firstAudioAt = outcome.ttsFirstAudioAt ?? firstSentenceAt;
-        onEvent({
-          type: "turn.completed",
-          turnId,
-          userText: "",
-          assistantText,
-          metrics: {
-            sttFinalizeMs: 0,
-            llmFirstTokenMs: Math.max(0, Math.round(firstTokenAt - startedAt)),
-            llmFirstSentenceMs: Math.max(0, Math.round(firstSentenceAt - startedAt)),
-            ttsFirstAudioMs: Math.max(0, Math.round(firstAudioAt - firstSentenceAt)),
-            gatewayTtfaMs: Math.max(0, Math.round(firstAudioAt - startedAt)),
-          },
-        });
-      } finally {
-        if (opening === current) opening = null;
-        finish();
-      }
+      return speakUnprompted({
+        turnId,
+        cue,
+        openText: (signal) =>
+          providers.llm.streamReply({
+            systemPrompt: systemPromptFor(null),
+            messages: [...history, { role: "user", content: cue }],
+            signal,
+          }),
+      });
+    },
+
+    startTakeaway({ turnId, invitation }) {
+      teardownActiveTurn();
+      stopAudition();
+      awaitingTakeaway = true;
+      takeaway = null;
+      return speakUnprompted({
+        turnId,
+        cue: "[The learner is ready to sum up the conversation.]",
+        async *openText() {
+          yield invitation;
+        },
+      });
+    },
+
+    getTranscript() {
+      return { lines: [...transcript], takeaway };
     },
 
     async auditionRescueSuggestion({ requestId, turnId, suggestionIndex }) {

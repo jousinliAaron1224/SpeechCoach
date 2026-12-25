@@ -7,6 +7,7 @@ import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { BackHandler, Platform } from "react-native";
 import type { AccountController } from "../auth/createAccountController";
 import type { ScenarioFlowController } from "../scenario/createScenarioFlowController";
+import { talksAboutNotes } from "../scenario/selectionModel";
 import type { ConversationController } from "../session/createConversationController";
 import type { DisplayModeStore } from "../session/displayModeStore";
 import type { SavedExpressionsStore } from "../collection/savedExpressionsStore";
@@ -59,6 +60,8 @@ export function PracticeNavigator({
             onExit={flow.backToCharacters}
             characterVoiceId={state.conversation.voiceId}
             savedExpressions={savedExpressions}
+            notes={state.conversation.notes}
+            endsWithDebrief={talksAboutNotes(state.conversation.personaId)}
           />
         );
       }

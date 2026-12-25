@@ -274,3 +274,13 @@ export function pickNotice(
   }
   return null;
 }
+
+/** The length the takeaway aims for; the timer keeps counting past it. */
+export const SUMMARY_TARGET_SECONDS = 120;
+
+/** Seconds as `mm:ss`. */
+export function formatElapsed(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
+}

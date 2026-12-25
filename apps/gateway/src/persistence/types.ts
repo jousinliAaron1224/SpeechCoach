@@ -6,6 +6,7 @@ import type {
   PersonaId,
   RewriteSuggestion,
   SavedCustomCharacter,
+  SessionDebrief,
   TargetBand,
   TrainingMode,
 } from "@speechcoach/protocol";
@@ -87,6 +88,8 @@ export interface SessionStore {
     role: "user" | "assistant";
     patch: MessageAssistCache;
   }): Promise<void>;
+  /** Keeps the look back at a coached conversation, in `sessions.debrief_json`. */
+  saveDebrief(input: { sessionId: string; debrief: SessionDebrief }): Promise<void>;
 }
 
 export interface NewSavedExpression {

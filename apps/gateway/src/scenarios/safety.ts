@@ -45,6 +45,26 @@ export function isUnsafeText(text: string): boolean {
   return UNSAFE_ENGLISH.test(text) || UNSAFE_CHINESE.test(text);
 }
 
+/**
+ * Notes are material to talk about, not instructions for a character: an episode may well
+ * be about racism, or about machines that imitate people. Only explicit content is dropped.
+ */
+const EXPLICIT_CONTENT =
+  /\b(?:porn\w*|erotic\w*|nudes?|horny|lewd)\b|色情|裸照|約炮|性愛|做愛|黑鬼|支那/i;
+
+export function isExplicitText(text: string): boolean {
+  return EXPLICIT_CONTENT.test(text);
+}
+
+/** Removes the lines of pasted notes with explicit content; the other lines are kept as they are. */
+export function sanitizeNotes(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line.length > 0 && !isExplicitText(line))
+    .join("\n");
+}
+
 /** Clauses with their trailing punctuation. */
 const CLAUSE = /[^,.;!?，。；！？、\n]+[,.;!?，。；！？、\n]*/g;
 

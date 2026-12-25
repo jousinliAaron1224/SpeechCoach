@@ -1,6 +1,7 @@
 import type { ScenarioBrief } from "@speechcoach/protocol";
 import { voiceIdFor } from "../personas/index.js";
 import type { GeneratedScenario } from "./briefGeneration.js";
+import type { PodcastMaterial } from "./podcastPreparation.js";
 import type { PlannedCharacter, ScenarioPlan } from "./scenarioPlan.js";
 
 /** A generated scenario waiting for `scenario.begin`. */
@@ -18,6 +19,8 @@ export interface PreparedScenario {
   /** Every friction rule of the scenario; the difficulty decides how many are in play. */
   frictionTriggers: string[];
   closingCondition: string | null;
+  /** Podcast coach: what the conversation is about. */
+  podcast: PodcastMaterial | null;
   voiceId: string;
 }
 
@@ -25,6 +28,7 @@ export function finalizePreparedScenario(
   briefId: string,
   plan: ScenarioPlan,
   generated: GeneratedScenario,
+  podcast: PodcastMaterial | null = null,
 ): PreparedScenario {
   const cast = plan.cast.map((character, index) =>
     index === 0 && generated.character
@@ -47,6 +51,7 @@ export function finalizePreparedScenario(
         ? generated.rules.frictionTriggers
         : plan.frictionTriggers,
     closingCondition: generated.rules?.closingCondition ?? plan.closingCondition,
+    podcast,
     // Group scenes keep one voice for now (multi-voice is Ticket 12): the lead's.
     voiceId: voiceIdFor(plan.accent, lead.gender),
   };
@@ -66,6 +71,12 @@ export function scenarioBriefRecord(prepared: PreparedScenario): Record<string, 
     voiceId: prepared.voiceId,
     ...(prepared.plan.customScenarioText
       ? { customScenarioText: prepared.plan.customScenarioText }
+      : {}),
+    ...(prepared.podcast
+      ? {
+          topicSummary: prepared.podcast.topicSummary,
+          cleanedNotes: prepared.podcast.cleanedNotes,
+        }
       : {}),
     ...(prepared.plan.jobSetup ? { jobSetup: prepared.plan.jobSetup } : {}),
     ...(prepared.plan.customCharacter ? { customCharacter: prepared.plan.customCharacter } : {}),

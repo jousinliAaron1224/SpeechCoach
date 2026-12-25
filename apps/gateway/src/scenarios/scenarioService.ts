@@ -19,6 +19,11 @@ import {
   parseCharacterDraft,
   parseCustomCharacterFields,
 } from "./customCharacter.js";
+import {
+  PODCAST_PREPARE_SYSTEM_PROMPT,
+  buildPodcastPrepareRequest,
+  parsePodcastPreparation,
+} from "./podcastPreparation.js";
 import { finalizePreparedScenario, type PreparedScenario } from "./preparedScenario.js";
 import { buildScenarioPlan, checkSelection, type CheckedSelection } from "./scenarioPlan.js";
 
@@ -48,6 +53,8 @@ export const DEFAULT_SCENARIO_TIMEOUT_MS = 20_000;
 export const DEFAULT_MAX_SCENARIO_LLM_CALLS = 60;
 const MAX_PREPARED_SCENARIOS = 10;
 const PREPARE_MAX_OUTPUT_TOKENS = 1200;
+/** Up to 15 notes come back, on top of the brief. */
+const PODCAST_PREPARE_MAX_OUTPUT_TOKENS = 2000;
 const DRAFT_MAX_OUTPUT_TOKENS = 500;
 
 export interface ScenarioAccount {
@@ -238,7 +245,13 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
       const seed = Math.floor(random() * 2 ** 31);
       const plan = buildScenarioPlan({ selection, lifeCharacterId, customCharacter, seed });
       const messages: ConversationMessage[] = [
-        { role: "user", content: buildPrepareRequest(plan) },
+        {
+          role: "user",
+          content:
+            plan.rawNotes !== null
+              ? buildPodcastPrepareRequest(plan.rawNotes)
+              : buildPrepareRequest(plan),
+        },
       ];
 
       // One retry when the answer cannot be read; errors and timeouts fail right away.
@@ -250,9 +263,15 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
         let raw: string;
         try {
           raw = await collectText({
-            systemPrompt: SCENARIO_PREPARE_SYSTEM_PROMPT,
+            systemPrompt:
+              plan.rawNotes !== null
+                ? PODCAST_PREPARE_SYSTEM_PROMPT
+                : SCENARIO_PREPARE_SYSTEM_PROMPT,
             messages,
-            maxOutputTokens: PREPARE_MAX_OUTPUT_TOKENS,
+            maxOutputTokens:
+              plan.rawNotes !== null
+                ? PODCAST_PREPARE_MAX_OUTPUT_TOKENS
+                : PREPARE_MAX_OUTPUT_TOKENS,
           });
         } catch (error) {
           reportError("scenario generation", error);
@@ -260,7 +279,9 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
           return;
         }
         if (closed) return;
-        const generated = parseGeneratedScenario(raw, plan);
+        const podcast = plan.rawNotes !== null ? parsePodcastPreparation(raw, plan) : null;
+        const generated =
+          plan.rawNotes !== null ? podcast?.generated : parseGeneratedScenario(raw, plan);
         if (!generated) {
           reportError(
             "scenario generation",
@@ -268,7 +289,12 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
           );
           continue;
         }
-        const scenario = finalizePreparedScenario(randomUUID(), plan, generated);
+        const scenario = finalizePreparedScenario(
+          randomUUID(),
+          plan,
+          generated,
+          podcast?.podcast,
+        );
         remember(scenario);
         emit({
           type: "scenario.brief",
@@ -277,6 +303,12 @@ export function createScenarioService(options: CreateScenarioServiceOptions): Sc
           brief: scenario.brief,
           characterName: scenario.cast[0]!.name,
           ...(plan.lifeCharacterId ? { lifeCharacterId: plan.lifeCharacterId } : {}),
+          ...(scenario.podcast
+            ? {
+                topicSummary: scenario.podcast.topicSummary,
+                cleanedNotes: scenario.podcast.cleanedNotes,
+              }
+            : {}),
         });
         return;
       }

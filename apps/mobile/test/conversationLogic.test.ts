@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatBubbleMessage } from "../src/session/createConversationController";
 import {
+  formatElapsed,
   INITIAL_SCROLL_PIN_STATE,
   PINNED_TO_END_THRESHOLD,
   advanceStreamingSegment,
@@ -435,5 +436,11 @@ describe("pickNotice", () => {
       message: "今天練得很充實，可以休息一下。",
       canRetry: false,
     });
+  });
+});
+
+describe("formatElapsed", () => {
+  it("shows minutes and seconds and keeps counting past the target", () => {
+    expect([0, 9.9, 120, 754].map(formatElapsed)).toEqual(["00:00", "00:09", "02:00", "12:34"]);
   });
 });

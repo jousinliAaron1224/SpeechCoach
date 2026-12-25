@@ -6,6 +6,7 @@
 export const PERSONA_IDS = [
   "colleague",
   "ielts_coach",
+  "podcast_coach",
   "manager",
   "overseas_client",
   "interviewer",
@@ -18,11 +19,11 @@ export function isPersonaId(value: unknown): value is PersonaId {
   return PERSONA_IDS.some((id) => id === value);
 }
 
-/** Decided by the character: the IELTS coach teaches, everyone else stays in role. */
+/** Decided by the character: the coaches coach, everyone else stays in role. */
 export type TrainingMode = "coach" | "roleplay";
 
 export function trainingModeOf(personaId: PersonaId): TrainingMode {
-  return personaId === "ielts_coach" ? "coach" : "roleplay";
+  return personaId === "ielts_coach" || personaId === "podcast_coach" ? "coach" : "roleplay";
 }
 
 export const DIFFICULTIES = ["gentle", "normal", "tough"] as const;
@@ -158,6 +159,9 @@ export interface SavedCustomCharacter {
   fields: CustomCharacterFields;
 }
 
+/** Longest notes the podcast coach takes. */
+export const MAX_RAW_NOTES_CHARS = 4000;
+
 /** Everything the user picked before a conversation starts. */
 export interface ScenarioSelection {
   personaId: PersonaId;
@@ -172,6 +176,8 @@ export interface ScenarioSelection {
   customScenarioText?: string;
   /** Interviewer only. */
   jobSetup?: JobSetup;
+  /** Podcast coach only, and required there: the pasted notes, at most `MAX_RAW_NOTES_CHARS`. */
+  rawNotes?: string;
   /** Daily life: ids the draw must skip (the one just shown, when the user asks for another). */
   excludeLifeCharacterIds?: string[];
   /** Custom character: either a saved one or fields not saved yet. */
@@ -231,6 +237,10 @@ export type PersonaGatewayEvent =
       characterName: string;
       /** Daily life: which character of the pool was drawn. */
       lifeCharacterId?: string;
+      /** Podcast coach: one or two Traditional Chinese sentences on what will be discussed. */
+      topicSummary?: string;
+      /** Podcast coach: the notes, deduplicated and lightly tidied. */
+      cleanedNotes?: string[];
     }
   | {
       type: "scenario.failed";
@@ -291,7 +301,10 @@ export interface PersonaCatalogEntry {
   /** Character name, empty when it changes each time (daily life, custom). */
   characterName: string;
   trainingMode: TrainingMode;
-  /** Prepared scenario types; empty for daily life (the random brief is the scenario) and custom. */
+  /**
+   * Prepared scenario types; empty for daily life (the random brief is the scenario),
+   * the podcast coach (the notes are) and custom.
+   */
   scenarios: ScenarioTypeOption[];
   /** Interviewer: a job setup step comes before the scenario. */
   needsJobSetup: boolean;
@@ -324,6 +337,14 @@ export const PERSONA_CATALOG: readonly PersonaCatalogEntry[] = [
       { id: "part3_discussion", label: "Part 3 深度討論", group: false },
       { id: "full_mock", label: "完整模擬考", group: false },
     ],
+  },
+  {
+    personaId: "podcast_coach",
+    label: "Podcast 討論教練",
+    characterName: "Alex",
+    trainingMode: "coach",
+    needsJobSetup: false,
+    scenarios: [],
   },
   {
     personaId: "manager",

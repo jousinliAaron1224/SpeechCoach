@@ -1,4 +1,4 @@
-import type { GatewayToClientEvent } from "@speechcoach/protocol";
+import type { GatewayToClientEvent, SessionDebrief } from "@speechcoach/protocol";
 import type {
   AuthenticatedUser,
   MessageAssistCache,
@@ -98,6 +98,8 @@ export function createSessionRecorder(
     audioByTurn.delete(turnId);
   };
 
+  let storedDebrief: SessionDebrief | null = null;
+
   /** Bubble help already written (or being written) to its message, by kind and turn. */
   const storedAssist = new Set<string>();
 
@@ -163,7 +165,8 @@ export function createSessionRecorder(
               userId: user.userId,
               turnId: event.turnId,
               userText: event.userText,
-              assistantText: event.assistantText,
+              // Nobody answers the user's takeaway
+              assistantText: event.assistantText.length > 0 ? event.assistantText : null,
               isRescueTurn: false,
               assistantAudio,
               telemetry: snapshot,
@@ -195,6 +198,19 @@ export function createSessionRecorder(
         }
         case "assist.rewrite": {
           storeAssist(event.turnId, "user", { rewrite: event.suggestions });
+          break;
+        }
+        case "session.debrief.ready": {
+          const startedSession = sessionIdPromise;
+          // The same debrief is sent again when it is asked for again
+          if (startedSession === null || event.debrief === storedDebrief) break;
+          storedDebrief = event.debrief;
+          enqueue(async () => {
+            await store.saveDebrief({
+              sessionId: await startedSession,
+              debrief: event.debrief,
+            });
+          });
           break;
         }
         case "turn.error": {

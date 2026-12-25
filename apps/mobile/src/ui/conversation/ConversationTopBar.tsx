@@ -25,6 +25,7 @@ import {
   colors,
   elevation,
   iconSizes,
+  opacities,
   radii,
   sizes,
   spacing,
@@ -48,6 +49,9 @@ export interface ConversationTopBarProps {
   chineseRescueEnabled: boolean;
   onToggleChineseRescue: (enabled: boolean) => void;
   onOpenSettings: () => void;
+  /** Shows 結束 at the right end (a conversation that is wrapped up with the coach). */
+  onEnd?: () => void;
+  endDisabled?: boolean;
   /** Whether the transcript or the voice-only character is on screen. */
   displayMode: ConversationDisplayMode;
   onToggleDisplayMode: () => void;
@@ -78,6 +82,8 @@ export function ConversationTopBar({
   chineseRescueEnabled,
   onToggleChineseRescue,
   onOpenSettings,
+  onEnd,
+  endDisabled = false,
   displayMode,
   onToggleDisplayMode,
   onSecretGesture,
@@ -186,6 +192,21 @@ export function ConversationTopBar({
               />
             </View>
           </SoftPressable>
+
+          {onEnd ? (
+            <SoftPressable
+              accessibilityRole="button"
+              accessibilityLabel="結束"
+              aria-disabled={endDisabled}
+              disabled={endDisabled}
+              onPress={onEnd}
+              style={styles.touchTarget}
+            >
+              <View style={[styles.endPill, endDisabled && styles.disabled]}>
+                <Text style={styles.endLabel}>結束</Text>
+              </View>
+            </SoftPressable>
+          ) : null}
         </BarSurface>
       </View>
     </View>
@@ -395,6 +416,20 @@ const styles = StyleSheet.create({
     paddingLeft: spacing.sm,
     paddingRight: spacing.md,
     borderRadius: radii.pill,
+  },
+  endPill: {
+    height: sizes.smallControl,
+    justifyContent: "center",
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    backgroundColor: colors.brandPrimary,
+  },
+  endLabel: {
+    ...typography.labelSmall,
+    color: colors.onBrand,
+  },
+  disabled: {
+    opacity: opacities.disabled,
   },
   toggleLabel: {
     ...typography.labelSmall,

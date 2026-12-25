@@ -11,6 +11,7 @@ import type {
   RescueSuggestion,
   RewriteSuggestion,
   ServerTurnMetrics,
+  SessionDebrief,
   VoiceErrorCode,
 } from "@speechcoach/protocol";
 import {
@@ -95,7 +96,26 @@ export interface ConversationViewState {
   isReplayingLastReply: boolean;
   /** Translations, better ways to say it and saves of tapped bubbles (see bubbleAssistModel). */
   bubbleAssist: BubbleAssistState;
+  summaryPhase: SummaryPhase;
+  /** The coach's look back; null until the user asks for it. */
+  debrief: DebriefViewState | null;
 }
+
+/**
+ * The unscripted takeaway: `preparing` until the coach takes the request, `active` from
+ * the coach's invitation until the user has given it.
+ */
+export type SummaryPhase = "off" | "preparing" | "active";
+
+export type DebriefViewState =
+  | { status: "loading" }
+  | { status: "failed"; message: string }
+  | {
+      status: "ready";
+      debrief: SessionDebrief;
+      /** Index of the upgrade whose audio is requested or playing. */
+      auditioningIndex: number | null;
+    };
 
 /** Preferences that follow the user across devices once stored in their profile. */
 export interface ConversationPreferences {
@@ -232,7 +252,13 @@ export interface ConversationController {
    */
   requestBubbleAssist(messageId: string): void;
   /** Saves a suggested sentence to the user's collection, or removes it when saved. */
-  toggleSavedExpression(suggestion: RewriteSuggestion, sourceTurnId: string): void;
+  toggleSavedExpression(suggestion: RewriteSuggestion, sourceTurnId?: string): void;
+  /** Asks the coach to invite the takeaway; giving it leads straight to the debrief. */
+  startSummary(): void;
+  /** Asks for the coach's look back, or asks again after it failed. */
+  requestDebrief(): void;
+  /** Plays an upgraded sentence of the debrief, or stops it when it is already playing. */
+  auditionDebriefUpgrade(upgradeIndex: number): void;
   dispose(): Promise<void>;
 }
 
@@ -266,6 +292,8 @@ const SESSION_ENDING_ERROR_CODES: ReadonlySet<VoiceErrorCode> = new Set<VoiceErr
   "SESSION_REPLACED",
 ]);
 
+export const DEBRIEF_UNREACHABLE_MESSAGE = "目前連不上教練，請再試一次。";
+
 const RECONNECTING_NOTICE: ConnectionNotice = {
   message: "網路暫時不太穩定，正在重新連線…",
   canRetry: false,
@@ -296,6 +324,8 @@ interface InternalCoreState {
   canReplayLastReply: boolean;
   isReplayingLastReply: boolean;
   bubbleAssist: BubbleAssistState;
+  summaryPhase: SummaryPhase;
+  debrief: DebriefViewState | null;
 }
 
 interface CachedReplyAudio {
@@ -349,6 +379,9 @@ export function createConversationController(
   let recorderOpsInFlight = 0;
   let recorderTail: Promise<void> = Promise.resolve();
   let bubbleRequestCounter = 0;
+  let wrapUpCounter = 0;
+  let summaryRequestId: string | null = null;
+  let debriefRequestId: string | null = null;
 
   let core: InternalCoreState = {
     connectionStatus: "disconnected",
@@ -366,6 +399,8 @@ export function createConversationController(
     canReplayLastReply: false,
     isReplayingLastReply: false,
     bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
+    summaryPhase: "off",
+    debrief: null,
   };
 
   let viewSnapshot: ConversationViewState = deriveViewState(core);
@@ -492,6 +527,9 @@ export function createConversationController(
     if (core.rescue && core.rescue.auditioningIndex !== null) {
       updateCore({ rescue: { ...core.rescue, auditioningIndex: null } });
     }
+    if (core.debrief?.status === "ready" && core.debrief.auditioningIndex !== null) {
+      updateCore({ debrief: { ...core.debrief, auditioningIndex: null } });
+    }
   };
 
   const stopAudition = () => {
@@ -563,6 +601,32 @@ export function createConversationController(
       updateCore({ phase: "processing" });
     }
     return true;
+  };
+
+  /** Clears the stage for wrapping up: nothing keeps playing or recording. */
+  const quietStage = () => {
+    stopReplay();
+    stopAudition();
+    void cancelRecording();
+    interruptPlayback();
+    updateCore({ rescue: null, bannerMessage: null });
+  };
+
+  const askForDebrief = () => {
+    if (core.debrief !== null && core.debrief.status !== "failed") return;
+    quietStage();
+    summaryRequestId = null;
+    if (core.connectionStatus !== "connected" || !socket) {
+      updateCore({
+        summaryPhase: "off",
+        debrief: { status: "failed", message: DEBRIEF_UNREACHABLE_MESSAGE },
+      });
+      return;
+    }
+    wrapUpCounter += 1;
+    debriefRequestId = `debrief-${wrapUpCounter}`;
+    updateCore({ summaryPhase: "off", debrief: { status: "loading" } });
+    socket.send({ type: "session.debrief.request", requestId: debriefRequestId });
   };
 
   const beginRecordingTurn = async (mode: RecordingGestureMode) => {
@@ -688,7 +752,14 @@ export function createConversationController(
       liveUserTranscript: "",
       // A new gateway session cannot audition the old suggestions
       rescue: null,
+      // and has not heard the conversation being wrapped up
+      summaryPhase: "off",
+      ...(core.debrief?.status === "loading"
+        ? { debrief: { status: "failed", message: DEBRIEF_UNREACHABLE_MESSAGE } as const }
+        : {}),
     });
+    summaryRequestId = null;
+    debriefRequestId = null;
   };
 
   const cancelPendingReconnect = () => {
@@ -762,6 +833,8 @@ export function createConversationController(
     serverCompletedTurnId = null;
     mutedReplyTurnId = null;
     speechStoppedAtMs = null;
+    summaryRequestId = null;
+    debriefRequestId = null;
     commit(
       {
         messages: [],
@@ -772,6 +845,8 @@ export function createConversationController(
         bannerMessage: null,
         phase: "idle",
         bubbleAssist: INITIAL_BUBBLE_ASSIST_STATE,
+        summaryPhase: "off",
+        debrief: null,
         ...patch,
       },
       { lastTtfaMs: null, turns: [] },
@@ -918,13 +993,17 @@ export function createConversationController(
           {},
           { turns: withTurnTelemetry(event.turnId, { gatewayMetrics: event.metrics }) },
         );
-        upsertMessage({
-          id: `${event.turnId}:assistant`,
-          turnId: event.turnId,
-          role: "assistant",
-          text: event.assistantText,
-          isStreaming: false,
-        });
+        // The coach only listens to the takeaway: there is no reply to show
+        const takeawayGiven = event.assistantText.length === 0;
+        if (!takeawayGiven) {
+          upsertMessage({
+            id: `${event.turnId}:assistant`,
+            turnId: event.turnId,
+            role: "assistant",
+            text: event.assistantText,
+            isStreaming: false,
+          });
+        }
         if (mutedReplyTurnId === event.turnId) {
           mutedReplyTurnId = null;
         }
@@ -932,6 +1011,29 @@ export function createConversationController(
           activeTurnId = null;
           updateCore({ phase: "idle" });
         }
+        if (takeawayGiven && core.summaryPhase === "active") askForDebrief();
+        break;
+      }
+      case "session.summary_ready": {
+        if (event.requestId !== summaryRequestId) return;
+        summaryRequestId = null;
+        activeTurnId = event.promptTurnId;
+        speechStoppedAtMs = null;
+        updateCore({ summaryPhase: "active", phase: "processing" });
+        break;
+      }
+      case "session.debrief.ready": {
+        if (event.requestId !== debriefRequestId) return;
+        debriefRequestId = null;
+        updateCore({
+          debrief: { status: "ready", debrief: event.debrief, auditioningIndex: null },
+        });
+        break;
+      }
+      case "session.debrief.failed": {
+        if (event.requestId !== debriefRequestId) return;
+        debriefRequestId = null;
+        updateCore({ debrief: { status: "failed", message: event.message } });
         break;
       }
       case "session.soft_limit": {
@@ -1007,6 +1109,7 @@ export function createConversationController(
           phase: "idle",
           liveUserTranscript: "",
           isReplayingLastReply: false,
+          ...(core.summaryPhase === "preparing" ? { summaryPhase: "off" as const } : {}),
           // A refusal is explained once, by the connection notice below
           ...(sessionEnded ? {} : { bannerMessage: event.message }),
         });
@@ -1337,8 +1440,40 @@ export function createConversationController(
         english: suggestion.english,
         chineseNote: suggestion.chineseNote,
         register: suggestion.register,
-        sourceTurnId,
+        ...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
       });
+    },
+
+    startSummary() {
+      if (
+        core.connectionStatus !== "connected" ||
+        !socket ||
+        core.summaryPhase !== "off" ||
+        core.debrief !== null
+      ) {
+        return;
+      }
+      quietStage();
+      wrapUpCounter += 1;
+      summaryRequestId = `summary-${wrapUpCounter}`;
+      // The coach is about to speak: no new recording until then
+      updateCore({ summaryPhase: "preparing", phase: "processing" });
+      socket.send({ type: "session.summary_start", requestId: summaryRequestId });
+    },
+
+    requestDebrief: askForDebrief,
+
+    auditionDebriefUpgrade(upgradeIndex) {
+      const view = core.debrief;
+      if (view?.status !== "ready" || !view.debrief.upgrades[upgradeIndex]) return;
+      const wasPlaying = view.auditioningIndex === upgradeIndex;
+      stopAudition();
+      if (wasPlaying || core.connectionStatus !== "connected" || !socket) return;
+      auditionCounter += 1;
+      const requestId = `audition-${auditionCounter}`;
+      activeAudition = { requestId, serverCompleted: false, playbackPending: false };
+      updateCore({ debrief: { ...view, auditioningIndex: upgradeIndex } });
+      socket.send({ type: "debrief.audition", requestId, upgradeIndex });
     },
 
     async dispose() {
@@ -1395,6 +1530,8 @@ function deriveViewState(core: InternalCoreState): ConversationViewState {
     canReplayLastReply: core.canReplayLastReply,
     isReplayingLastReply: core.isReplayingLastReply,
     bubbleAssist: core.bubbleAssist,
+    summaryPhase: core.summaryPhase,
+    debrief: core.debrief,
   };
 }
 

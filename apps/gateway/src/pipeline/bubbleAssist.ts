@@ -86,7 +86,7 @@ export function parseTranslation(rawLlmOutput: string): string | null {
  * Wording that would read as a verdict on what the user said. The product never talks
  * down the user's own sentence, so a note like this is treated as an unusable answer.
  */
-const DISCOURAGING_WORDING =
+export const DISCOURAGING_WORDING =
   /錯誤|有誤|說錯|講錯|不正確|不對|不道地|不自然|中式英[文語]|文法問題/;
 
 /**

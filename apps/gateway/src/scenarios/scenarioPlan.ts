@@ -1,5 +1,6 @@
 import {
   CUSTOM_RELATIONSHIP_LABELS,
+  MAX_RAW_NOTES_CHARS,
   isAccent,
   isDifficulty,
   isPersonaId,
@@ -26,6 +27,8 @@ import {
   DEFAULT_FRICTION_TRIGGERS,
   IELTS_COACH,
   LIFE_CHARACTER_ROLES,
+  PODCAST_COACH,
+  PODCAST_SCENARIO_KEY,
   SENIORITY_ENGLISH,
   characterOf,
   lifeCharacterById,
@@ -33,7 +36,7 @@ import {
   type IeltsPracticeTypeDefinition,
 } from "../personas/index.js";
 import { parseCustomCharacterFields } from "./customCharacter.js";
-import { sanitizeCharacterText } from "./safety.js";
+import { sanitizeCharacterText, sanitizeNotes } from "./safety.js";
 
 export const MAX_CUSTOM_SCENARIO_TEXT_CHARS = 500;
 export const MAX_JOB_ROLE_CHARS = 100;
@@ -50,6 +53,8 @@ export interface CheckedSelection {
   scenarioId: string | null;
   customScenarioText: string | null;
   jobSetup: JobSetup | null;
+  /** Podcast coach: always there. */
+  rawNotes: string | null;
   excludeLifeCharacterIds: string[];
   customCharacterId: string | null;
   customCharacter: CustomCharacterFields | null;
@@ -97,7 +102,7 @@ export function checkSelection(value: unknown): CheckedSelection | null {
     }
     if (scenarioId === null && customScenarioText === null) return null;
   } else {
-    // Daily life draws its own scene; a custom character brings its own.
+    // Daily life draws its own scene; a custom character and the podcast notes bring theirs.
     scenarioId = null;
   }
 
@@ -115,6 +120,15 @@ export function checkSelection(value: unknown): CheckedSelection | null {
       seniority: job.seniority,
       ...(jobDescription ? { jobDescription } : {}),
     };
+  }
+
+  let rawNotes: string | null = null;
+  if (personaId === "podcast_coach") {
+    if (typeof raw.rawNotes !== "string") return null;
+    const trimmed = raw.rawNotes.trim();
+    if (trimmed.length > MAX_RAW_NOTES_CHARS) return null;
+    rawNotes = sanitizeNotes(trimmed);
+    if (rawNotes.length === 0) return null;
   }
 
   let excludeLifeCharacterIds: string[] = [];
@@ -158,6 +172,7 @@ export function checkSelection(value: unknown): CheckedSelection | null {
     scenarioId,
     customScenarioText,
     jobSetup,
+    rawNotes,
     excludeLifeCharacterIds,
     customCharacterId,
     customCharacter,
@@ -207,6 +222,8 @@ export interface ScenarioPlan {
   /** Picked by the gateway from the seed, so the variety does not rest on the model alone. */
   seededFacts: Record<string, string>;
   jobSetup: JobSetup | null;
+  /** Podcast coach: the pasted notes, one per line. */
+  rawNotes: string | null;
   ieltsPracticeType: IeltsPracticeTypeDefinition | null;
   ieltsBandFocus: string | null;
   lifeCharacterId: string | null;
@@ -272,6 +289,7 @@ export function buildScenarioPlan(input: PlanInput): ScenarioPlan {
     accent: selection.accent,
     customScenarioText: selection.customScenarioText,
     jobSetup: selection.jobSetup,
+    rawNotes: selection.rawNotes,
     ieltsPracticeType: null,
     ieltsBandFocus: null,
     lifeCharacterId: null,
@@ -377,6 +395,43 @@ export function buildScenarioPlan(input: PlanInput): ScenarioPlan {
         theyAre: `前雅思口說考官、現在是口說教練的 ${coach.name}`,
         situation: practiceType?.situationZh ?? `${coach.name} 陪你練你準備的題目`,
         yourGoal: `用 ${band} 分的標準把每題答完整、講自然`,
+      },
+    };
+  }
+
+  if (selection.personaId === "podcast_coach") {
+    const coach = PODCAST_COACH;
+    return {
+      ...base,
+      // The notes are the scenario; a stray text from the client has no place here
+      customScenarioText: null,
+      scenarioKey: PODCAST_SCENARIO_KEY,
+      scenarioTitle: "discuss a podcast episode from the learner's notes",
+      group: false,
+      cast: [
+        {
+          name: coach.name,
+          role: coach.role,
+          gender: coach.gender,
+          traits: coach.personalityTraits,
+          speakingStyle: coach.speakingStyle,
+        },
+      ],
+      needsScenarioRules: false,
+      learnerGoal: null,
+      interlocutorGoal: null,
+      frictionTriggers: [],
+      closingCondition: null,
+      randomDetails: [],
+      personaDifficultyNote: null,
+      behaviourRules: [],
+      bluntLines: [],
+      seededFacts: {},
+      fallbackBrief: {
+        youAre: "剛聽完一集 Podcast 的聽眾",
+        theyAre: `陪你把想法講清楚的口說教練 ${coach.name}`,
+        situation: `你帶著筆記來和 ${coach.name} 討論這集內容`,
+        yourGoal: "用自己的話把重點和看法講清楚",
       },
     };
   }

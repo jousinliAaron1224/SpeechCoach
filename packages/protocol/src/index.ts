@@ -100,6 +100,25 @@ export interface RewriteSuggestion {
   chineseNote: string;
 }
 
+/** One line of the end-of-session debrief: what the user said, and a crisper way to say it. */
+export interface DebriefUpgrade {
+  /** The user's own words. */
+  original: string;
+  upgraded: string;
+  /** Short Traditional Chinese note. */
+  chineseNote: string;
+  register: ExpressionRegister;
+}
+
+export interface SessionDebrief {
+  /** One thing the user expressed clearly, in Traditional Chinese. */
+  strength: string;
+  /** At most `MAX_DEBRIEF_UPGRADES`; empty when nothing is worth changing. */
+  upgrades: DebriefUpgrade[];
+}
+
+export const MAX_DEBRIEF_UPGRADES = 2;
+
 export type ClientToGatewayMessage =
   | PersonaClientMessage
   | ({
@@ -155,6 +174,28 @@ export type ClientToGatewayMessage =
       register?: ExpressionRegister;
       /** Turn the expression came from, when it came from a bubble of this session. */
       sourceTurnId?: string;
+    }
+  | {
+      /**
+       * Podcast coach: the user's next turn is their unscripted takeaway. The coach invites
+       * it, then says nothing more: that turn completes with an empty `assistantText`.
+       */
+      type: "session.summary_start";
+      requestId: string;
+    }
+  | {
+      /** Podcast coach: asks for the debrief of the conversation so far. */
+      type: "session.debrief.request";
+      requestId: string;
+    }
+  | {
+      /**
+       * Plays one upgraded sentence of the latest debrief; answered with
+       * `rescue.audio.chunk` and `rescue.audio.completed`, like `rescue.audition`.
+       */
+      type: "debrief.audition";
+      requestId: string;
+      upgradeIndex: number;
     };
 
 export type GatewayToClientEvent =
@@ -251,6 +292,23 @@ export type GatewayToClientEvent =
     }
   | {
       type: "expression.failed";
+      requestId: string;
+      /** Friendly Traditional Chinese message, safe to show as is. */
+      message: string;
+    }
+  | {
+      /** The coach's one-line invitation follows as a normal assistant stream. */
+      type: "session.summary_ready";
+      requestId: string;
+      promptTurnId: string;
+    }
+  | {
+      type: "session.debrief.ready";
+      requestId: string;
+      debrief: SessionDebrief;
+    }
+  | {
+      type: "session.debrief.failed";
       requestId: string;
       /** Friendly Traditional Chinese message, safe to show as is. */
       message: string;

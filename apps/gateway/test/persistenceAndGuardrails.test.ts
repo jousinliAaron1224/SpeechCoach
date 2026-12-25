@@ -341,6 +341,7 @@ describe("Session recorder telemetry", () => {
         },
         async completeSession() {},
         async mergeAssistCache() {},
+        async saveDebrief() {},
       },
       user: MEMBER,
       isChineseRescueEnabled: () => false,

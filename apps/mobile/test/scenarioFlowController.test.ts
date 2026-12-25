@@ -156,6 +156,7 @@ describe("Character selection flow", () => {
       sessionId: "sess-9",
       voiceId: "Eleanor",
       trainingMode: "roleplay",
+      notes: [],
     });
   });
 
@@ -512,5 +513,45 @@ describe("Custom character flow", () => {
     expect(h.flow.getState().custom.draft.traits).toEqual(["direct", "cold", "warm"]);
     h.flow.updateCustomDraft({ accent: "uk" });
     expect(h.remembered().accent).toBe("uk");
+  });
+
+  it("prepares the podcast discussion from pasted notes and carries the tidied notes into it", () => {
+    const h = createHarness();
+    h.flow.openCharacter("podcast_coach");
+    h.flow.submitNotes();
+    expect(h.sent).toEqual([]);
+
+    h.flow.setRawNotes("  AI agents, finding bug  ");
+    h.flow.submitNotes();
+    const prepare = h.sent.at(-1)!;
+    expect(prepare).toMatchObject({
+      type: "scenario.prepare",
+      selection: { personaId: "podcast_coach", accent: "us", rawNotes: "AI agents, finding bug" },
+    });
+    h.emit({
+      type: "scenario.brief",
+      requestId: prepare.requestId,
+      briefId: "b1",
+      brief: BRIEF,
+      characterName: "Alex",
+      topicSummary: "聊聊 AI 代理",
+      cleanedNotes: ["AI agents", "finding bugs"],
+    });
+    expect(h.flow.getState().brief).toMatchObject({
+      status: "ready",
+      material: { topicSummary: "聊聊 AI 代理", cleanedNotes: ["AI agents", "finding bugs"] },
+    });
+
+    h.flow.begin();
+    h.emit({
+      type: "scenario.started",
+      requestId: h.sent.at(-1)!.requestId,
+      briefId: "b1",
+      sessionId: "s1",
+      openingTurnId: "o1",
+      trainingMode: "coach",
+      voiceId: "Oliver",
+    });
+    expect(h.flow.getState().conversation?.notes).toEqual(["AI agents", "finding bugs"]);
   });
 });

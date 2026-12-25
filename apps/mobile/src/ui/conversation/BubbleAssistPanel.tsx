@@ -118,7 +118,7 @@ function SuggestionRow({
   );
 }
 
-function SaveToggle({
+export function SaveToggle({
   saved,
   busy,
   registerLabel,

@@ -190,3 +190,104 @@ describe("Character conversation start", () => {
     expect(h.controller.getState().connectionStatus).toBe("connected");
   });
 });
+
+describe("Wrapping up with the podcast coach", () => {
+  const DEBRIEF = {
+    strength: "你用例子把重點講清楚了",
+    upgrades: [
+      { original: "it is very bad", upgraded: "It backfires.", chineseNote: "更直接", register: "casual" as const },
+    ],
+  };
+  const lastSent = <T extends ClientToGatewayMessage["type"]>(
+    h: ReturnType<typeof createHarness>,
+    type: T,
+  ) => h.sent.filter((m): m is Extract<ClientToGatewayMessage, { type: T }> => m.type === type).at(-1)!;
+
+  async function talkOnce(h: ReturnType<typeof createHarness>, assistantText: string) {
+    h.controller.setGestureMode("tap");
+    await h.controller.onMicTap();
+    await h.controller.onMicTap();
+    const { turnId } = lastSent(h, "turn.stop");
+    h.emit({ type: "transcript.final", turnId, text: "My point.", sttFinalizeMs: 0 });
+    h.emit({ type: "turn.completed", turnId, userText: "My point.", assistantText, metrics: METRICS });
+    return turnId;
+  }
+
+  it("goes from the coach's invitation through a silent takeaway straight to the debrief", async () => {
+    const h = createHarness();
+    h.connect();
+    await talkOnce(h, "I see.");
+
+    h.controller.startSummary();
+    expect(h.controller.getState()).toMatchObject({ summaryPhase: "preparing", phase: "processing" });
+    h.emit({
+      type: "session.summary_ready",
+      requestId: lastSent(h, "session.summary_start").requestId,
+      promptTurnId: "summary-1",
+    });
+    expect(h.controller.getState().summaryPhase).toBe("active");
+    streamOpeningLine(h, "summary-1", "Go ahead.");
+    h.drain("summary-1");
+    expect(h.controller.getState().phase).toBe("idle");
+
+    const turnId = await talkOnce(h, "");
+    const state = h.controller.getState();
+    expect(state.messages.some((m) => m.id === `${turnId}:user`)).toBe(true);
+    expect(state.messages.some((m) => m.id === `${turnId}:assistant`)).toBe(false);
+    expect(state).toMatchObject({ summaryPhase: "off", debrief: { status: "loading" } });
+
+    h.emit({
+      type: "session.debrief.ready",
+      requestId: lastSent(h, "session.debrief.request").requestId,
+      debrief: DEBRIEF,
+    });
+    expect(h.controller.getState().debrief).toMatchObject({ status: "ready", debrief: DEBRIEF });
+  });
+
+  it("auditions and saves an upgrade, and a second tap stops the audition", async () => {
+    const h = createHarness();
+    h.connect();
+    await talkOnce(h, "I see.");
+    h.controller.requestDebrief();
+    h.emit({
+      type: "session.debrief.ready",
+      requestId: lastSent(h, "session.debrief.request").requestId,
+      debrief: DEBRIEF,
+    });
+
+    h.controller.auditionDebriefUpgrade(0);
+    expect(h.controller.getState().debrief).toMatchObject({ auditioningIndex: 0 });
+    const { requestId } = lastSent(h, "debrief.audition");
+    h.emit({ type: "rescue.audio.chunk", requestId, chunkIndex: 0, pcmBase64: "AAAA", sampleRateHz: 24_000 });
+    expect(h.played).toContain(requestId);
+    h.controller.auditionDebriefUpgrade(0);
+    expect(h.controller.getState().debrief).toMatchObject({ auditioningIndex: null });
+    expect(h.sent.filter((m) => m.type === "debrief.audition")).toHaveLength(1);
+
+    h.controller.toggleSavedExpression({ register: "casual", english: "It backfires.", chineseNote: "更直接" });
+    expect(lastSent(h, "expression.save")).toMatchObject({ english: "It backfires." });
+    expect(lastSent(h, "expression.save")).not.toHaveProperty("sourceTurnId");
+  });
+
+  it("offers to try again after a failure, and leaving forgets the debrief", async () => {
+    const h = createHarness();
+    h.connect();
+    await talkOnce(h, "I see.");
+    h.controller.requestDebrief();
+    const first = lastSent(h, "session.debrief.request").requestId;
+    h.emit({ type: "session.debrief.failed", requestId: first, message: "請再試一次" });
+    expect(h.controller.getState().debrief).toEqual({ status: "failed", message: "請再試一次" });
+
+    h.controller.requestDebrief();
+    expect(lastSent(h, "session.debrief.request").requestId).not.toBe(first);
+    h.controller.endConversation();
+    expect(h.controller.getState().debrief).toBeNull();
+    // The answer to a conversation already left is ignored
+    h.emit({
+      type: "session.debrief.ready",
+      requestId: lastSent(h, "session.debrief.request").requestId,
+      debrief: DEBRIEF,
+    });
+    expect(h.controller.getState().debrief).toBeNull();
+  });
+});

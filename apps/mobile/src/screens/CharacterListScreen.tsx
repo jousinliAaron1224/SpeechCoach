@@ -1,5 +1,5 @@
 /**
- * Home: the six built-in characters and 自訂角色 last. Picking one opens its setup.
+ * Home: the built-in characters and 自訂角色 last. Picking one opens its setup.
  */
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { PERSONA_CATALOG, type PersonaId } from "@speechcoach/protocol";
@@ -14,6 +14,7 @@ type IoniconName = ComponentProps<typeof Ionicons>["name"];
 const PERSONA_ICONS: Record<PersonaId, IoniconName> = {
   colleague: "people-outline",
   ielts_coach: "school-outline",
+  podcast_coach: "headset-outline",
   manager: "briefcase-outline",
   overseas_client: "globe-outline",
   interviewer: "id-card-outline",
@@ -57,7 +58,7 @@ export function CharacterListScreen({
                 />
               </View>
               <Text numberOfLines={2} style={styles.label}>
-                {entry.label}
+                {entry.label.replace(" ", "\n")}
               </Text>
             </SoftPressable>
           );

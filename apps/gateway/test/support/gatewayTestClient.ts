@@ -52,6 +52,7 @@ export function createFakePersistence(users: Record<string, AuthenticatedUser>) 
   let failScenarioStore = false;
   const recordedTurns: RecordedTurn[] = [];
   const completedSessions: Array<{ sessionId: string; telemetry: SessionTelemetry }> = [];
+  const savedDebriefs: Array<Parameters<SessionStore["saveDebrief"]>[0]> = [];
   const assistCacheWrites: Array<Parameters<SessionStore["mergeAssistCache"]>[0]> = [];
   const savedExpressions: FakeSavedExpressionRow[] = [];
   let failWrites = false;
@@ -101,6 +102,10 @@ export function createFakePersistence(users: Record<string, AuthenticatedUser>) 
         if (failWrites) throw new Error("database unavailable");
         assistCacheWrites.push(input);
       },
+      async saveDebrief(input) {
+        if (failWrites) throw new Error("database unavailable");
+        savedDebriefs.push(input);
+      },
     },
     expressions: {
       async findOrCreateSavedExpression(input) {
@@ -141,6 +146,7 @@ export function createFakePersistence(users: Record<string, AuthenticatedUser>) 
     recordedTurns,
     completedSessions,
     assistCacheWrites,
+    savedDebriefs,
     savedExpressions,
     setFailWrites(value: boolean) {
       failWrites = value;

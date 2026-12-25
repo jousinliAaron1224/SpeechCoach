@@ -1,6 +1,8 @@
 import type { ScenarioBrief } from "@speechcoach/protocol";
+import { DEBRIEF_SYSTEM_PROMPT } from "../pipeline/sessionDebrief.js";
 import { SCENARIO_PREPARE_SYSTEM_PROMPT } from "../scenarios/briefGeneration.js";
 import { CHARACTER_DRAFT_SYSTEM_PROMPT } from "../scenarios/customCharacter.js";
+import { PODCAST_PREPARE_SYSTEM_PROMPT, tidyNotes } from "../scenarios/podcastPreparation.js";
 import { seededRandom } from "../scenarios/scenarioPlan.js";
 import type { LlmStreamInput } from "./types.js";
 
@@ -106,6 +108,59 @@ function mockCharacterDraft(description: string): string {
   });
 }
 
+/** The slips the mock knows how to tidy, the way the real model is asked to. */
+const NOTE_FIXES: ReadonlyArray<[RegExp, string]> = [
+  [/\bunbeknownst\b(?!\s+to\b)/gi, "unbeknownst to [someone]"],
+  [/\bfinding bug\b/gi, "finding bugs"],
+];
+
+function mockPodcastPreparation(requestText: string): string {
+  const lines = requestText
+    .replace(/<\/?notes>/g, "")
+    .split(/[\n,，、;；]+/)
+    .map((line) => NOTE_FIXES.reduce((text, [slip, fix]) => text.replace(slip, fix), line));
+  const notes = tidyNotes(lines);
+  const topic = (notes[0] ?? "this episode").slice(0, 40);
+  return JSON.stringify({
+    topic: `The learner's notes on "${topic}".`,
+    topic_summary: `聊聊「${topic}」的重點，以及你自己的看法。`,
+    cleaned_notes: notes,
+    brief: {
+      you_are: "剛聽完一集 Podcast 的聽眾",
+      they_are: "陪你把想法講清楚的口說教練 Alex",
+      what_happened: "你帶著筆記來和 Alex 討論這集內容",
+      your_goal: "用自己的話把重點和看法講清楚",
+    },
+    opening_question: "What stood out to you most in this episode?",
+  });
+}
+
+function mockDebrief(requestText: string): string {
+  const said = [...requestText.matchAll(/^Learner: (.+)$/gm)].map((match) => match[1]!);
+  const upgrades = said
+    .filter((line) => !/\p{Script=Han}/u.test(line))
+    .slice(-2)
+    .map((line, index) => ({
+      original: line.split(/\s+/).slice(0, 30).join(" "),
+      upgraded:
+        index === 0
+          ? "What I took from it is that small problems grow when nobody speaks up."
+          : "The main point, for me, is that people matter more than the tools.",
+      chinese_note: index === 0 ? "先講結論，聽的人馬上抓到重點" : "用一個對比把主張講清楚",
+      register: "casual",
+    }));
+  return JSON.stringify({
+    strength: "你先說出自己的看法，再補上理由，聽的人很容易跟上。",
+    upgrades,
+  });
+}
+
+const PODCAST_REPLIES = [
+  "So the real issue is that nobody noticed until it was too late. Can you think of a company where that could happen?",
+  "Right, so it's more about people than tools. What would a skeptic say to that?",
+  "That makes sense, small habits add up. What would you change first on your own team?",
+];
+
 const ROLEPLAY_REPLIES = [
   "Okay, but what does that mean for the timeline?",
   "Hmm, I'm not sure that works for me. What else can you offer?",
@@ -127,7 +182,21 @@ export function mockScenarioReply(input: LlmStreamInput): string | null {
   if (input.systemPrompt === CHARACTER_DRAFT_SYSTEM_PROMPT) {
     return mockCharacterDraft(lastMessage.replace(/<\/?description>/g, ""));
   }
+  if (input.systemPrompt === PODCAST_PREPARE_SYSTEM_PROMPT) {
+    return mockPodcastPreparation(lastMessage);
+  }
+  if (input.systemPrompt === DEBRIEF_SYSTEM_PROMPT) {
+    return mockDebrief(lastMessage);
+  }
   if (!input.systemPrompt.includes("<turn_anchor>")) return null;
+
+  if (input.systemPrompt.includes("<podcast_coach>")) {
+    return input.systemPrompt.includes("opening_turn: yes")
+      ? "Hi, good to see you. What stood out to you most in this episode?"
+      : PODCAST_REPLIES[
+          Math.max(0, Math.floor((input.messages.length - 3) / 2)) % PODCAST_REPLIES.length
+        ]!;
+  }
 
   const isCoach = input.systemPrompt.includes("Dedicated Coach Mode");
   const name =

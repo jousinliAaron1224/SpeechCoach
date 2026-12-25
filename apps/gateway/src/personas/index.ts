@@ -22,6 +22,7 @@ export {
   lifeCharacterById,
 } from "./dailyLife.js";
 export { IELTS_COACH } from "./ieltsCoach.js";
+export { PODCAST_COACH, PODCAST_SCENARIO_KEY } from "./podcastCoach.js";
 export * from "./common.js";
 export type * from "./types.js";
 

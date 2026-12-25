@@ -91,7 +91,7 @@ export function RegisterChip({ register }: { register: ExpressionRegister }) {
   );
 }
 
-function AuditionButton({
+export function AuditionButton({
   position,
   isAuditioning,
   onPress,

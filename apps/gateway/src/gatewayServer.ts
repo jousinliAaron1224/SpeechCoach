@@ -27,10 +27,14 @@ import type {
 } from "./persistence/types.js";
 import { createBubbleAssist } from "./pipeline/bubbleAssist.js";
 import { createExpressionSaver } from "./pipeline/expressionSaver.js";
+import { DEBRIEF_FAILURE_MESSAGES, createSessionDebrief } from "./pipeline/sessionDebrief.js";
 import { createTurnMemory } from "./pipeline/turnMemory.js";
 import { createVoiceTurnSession } from "./pipeline/voiceTurnSession.js";
 import type { VoiceOutputOptions, VoiceProviders } from "./providers/types.js";
-import { createConversationPrompt } from "./scenarios/conversationPrompt.js";
+import {
+  PODCAST_SUMMARY_INVITATION,
+  createConversationPrompt,
+} from "./scenarios/conversationPrompt.js";
 import {
   scenarioBriefRecord,
   type PreparedScenario,
@@ -86,6 +90,8 @@ export function attachGatewayConnection(
   let sessionId: string = randomUUID();
   let currentTurnId: string | null = null;
   let recorder: SessionRecorder | null = null;
+  /** The conversation is one with the podcast coach: it has a takeaway and a debrief. */
+  let podcastSession = false;
   /** Recorders of earlier conversations on this connection, still finishing their writes. */
   const retiringRecorders: Array<Promise<void>> = [];
   let signedInUser: AuthenticatedUser | null = null;
@@ -175,6 +181,20 @@ export function attachGatewayConnection(
     },
   });
 
+  const debrief = createSessionDebrief({
+    llm: providers.llm,
+    tts: providers.tts,
+    getVoice: () => session.getVoiceOutput(),
+    onEvent: sendEvent,
+    onInternalError({ stage, error }) {
+      console.error("[speechcoach-gateway] debrief error:", {
+        sessionId,
+        stage,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
   const scenarioService = createScenarioService({
     llm: providers.llm,
     onEvent: sendEvent,
@@ -246,6 +266,8 @@ export function attachGatewayConnection(
     }
 
     currentTurnId = null;
+    podcastSession = prepared.plan.personaId === "podcast_coach";
+    debrief.reset();
     session.resetConversation(createConversationPrompt(prepared));
     session.setVoiceOutput({ voiceId: prepared.voiceId });
     if (persistence && signedInUser) {
@@ -267,6 +289,38 @@ export function attachGatewayConnection(
       voiceId: prepared.voiceId,
     });
     void session.speakOpening({ turnId: openingTurnId });
+  };
+
+  const startSummary = (requestId: string) => {
+    const hasSpoken = session.getTranscript().lines.some((line) => line.speaker === "learner");
+    if (!sessionOpen || !podcastSession || !hasSpoken) {
+      sendEvent({
+        type: "turn.error",
+        code: "INVALID_MESSAGE",
+        message: "先聊幾句，再來做總結。",
+        recoverable: true,
+      });
+      return;
+    }
+    currentTurnId = null;
+    const promptTurnId = `summary-${randomUUID()}`;
+    sendEvent({ type: "session.summary_ready", requestId, promptTurnId });
+    void session.startTakeaway({
+      turnId: promptTurnId,
+      invitation: PODCAST_SUMMARY_INVITATION,
+    });
+  };
+
+  const requestDebrief = (requestId: string) => {
+    if (!sessionOpen || !podcastSession) {
+      sendEvent({
+        type: "session.debrief.failed",
+        requestId,
+        message: DEBRIEF_FAILURE_MESSAGES.nothingSaid,
+      });
+      return;
+    }
+    void debrief.request({ requestId, transcript: session.getTranscript() });
   };
 
   const applyPreferences = (preferences: SessionPreferences) => {
@@ -410,6 +464,21 @@ export function attachGatewayConnection(
           void expressionSaver.handleSave(parsed);
           break;
         }
+        case "session.summary_start": {
+          // Queued: a reply still being written finishes first
+          controlQueue = controlQueue.then(() => startSummary(parsed.requestId));
+          break;
+        }
+        case "session.debrief.request": {
+          // Queued so the last turn is part of it; the model call itself holds up nothing
+          controlQueue = controlQueue.then(() => requestDebrief(parsed.requestId));
+          break;
+        }
+        case "debrief.audition": {
+          if (!sessionOpen) break;
+          void debrief.audition(parsed);
+          break;
+        }
         case "scenario.prepare": {
           // Waits for sign-in to be checked, but never holds up the turns behind it
           controlQueue = controlQueue.then(() => {
@@ -442,6 +511,7 @@ export function attachGatewayConnection(
         }
         case "turn.start": {
           currentTurnId = parsed.turnId;
+          debrief.stopAudition();
           controlQueue = controlQueue.then(() => {
             if (!sessionOpen) {
               rejectSession("AUTH_REQUIRED", "請先登入後再開始對話。");
@@ -489,6 +559,7 @@ export function attachGatewayConnection(
         releaseStreamClaim?.();
         releaseStreamClaim = null;
         bubbleAssist.close();
+        debrief.close();
         scenarioService.close();
         const pendingSaves = expressionSaver.close();
         await session.close();
@@ -710,6 +781,17 @@ function parseClientMessage(rawText: string): ClientToGatewayMessage | null {
         chineseNote: msg.chineseNote,
         ...(msg.register !== undefined ? { register: msg.register } : {}),
         ...(msg.sourceTurnId !== undefined ? { sourceTurnId: msg.sourceTurnId } : {}),
+      };
+    case "session.summary_start":
+    case "session.debrief.request":
+      if (!isRequestId(msg.requestId)) return null;
+      return { type: msg.type, requestId: msg.requestId };
+    case "debrief.audition":
+      if (!isRequestId(msg.requestId) || !Number.isInteger(msg.upgradeIndex)) return null;
+      return {
+        type: "debrief.audition",
+        requestId: msg.requestId,
+        upgradeIndex: msg.upgradeIndex as number,
       };
     case "scenario.prepare":
       // The selection itself is checked by the scenario service, which answers with

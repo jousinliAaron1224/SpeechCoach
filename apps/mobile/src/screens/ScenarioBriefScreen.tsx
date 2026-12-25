@@ -1,5 +1,6 @@
 /**
  * 前情提要: four fixed lines, one sentence each, then 開始 (and 換一個 for daily life).
+ * The podcast coach shows the topic and the tidied notes instead.
  */
 import type { ScenarioBrief } from "@speechcoach/protocol";
 import React from "react";
@@ -8,6 +9,8 @@ import type {
   BriefViewState,
   ScenarioFlowController,
 } from "../scenario/createScenarioFlowController";
+import { talksAboutNotes } from "../scenario/selectionModel";
+import { NoteList } from "../ui/conversation/NoteList";
 import { SetupScreenFrame } from "../ui/setup/SetupScreenFrame";
 import { ActionButton, GentleNotice } from "../ui/setup/setupControls";
 import { colors, radii, spacing, typography } from "../ui/theme";
@@ -28,6 +31,7 @@ export function ScenarioBriefScreen({ flow, brief }: ScenarioBriefScreenProps) {
   const preparing = brief.status === "preparing";
   const starting = brief.status === "starting";
   const failed = brief.status === "failed";
+  const aboutNotes = talksAboutNotes(brief.personaId);
 
   const footer = failed ? (
     <ActionButton label="再試一次" onPress={flow.retryPrepare} />
@@ -52,14 +56,16 @@ export function ScenarioBriefScreen({ flow, brief }: ScenarioBriefScreenProps) {
 
   return (
     <SetupScreenFrame title={brief.title} onBack={() => flow.back()} footer={footer}>
-      <Text accessibilityRole="header" style={styles.heading}>
-        前情提要
-      </Text>
+      {aboutNotes ? null : (
+        <Text accessibilityRole="header" style={styles.heading}>
+          前情提要
+        </Text>
+      )}
       <View style={styles.card}>
         {preparing ? (
           <View
             accessible
-            accessibilityLabel="前情提要準備中"
+            accessibilityLabel={aboutNotes ? "筆記整理中" : "前情提要準備中"}
             aria-busy
             style={styles.loading}
           >
@@ -67,6 +73,17 @@ export function ScenarioBriefScreen({ flow, brief }: ScenarioBriefScreenProps) {
           </View>
         ) : failed || !brief.brief ? (
           <GentleNotice message={brief.failureMessage ?? ""} />
+        ) : brief.material ? (
+          <>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>主題</Text>
+              <Text style={styles.rowText}>{brief.material.topicSummary}</Text>
+            </View>
+            <View style={[styles.row, styles.rowSpaced]}>
+              <Text style={styles.rowLabel}>筆記</Text>
+              <NoteList notes={brief.material.cleanedNotes} />
+            </View>
+          </>
         ) : (
           BRIEF_FIELDS.map((field, index) => (
             <View key={field.key} style={[styles.row, index > 0 && styles.rowSpaced]}>

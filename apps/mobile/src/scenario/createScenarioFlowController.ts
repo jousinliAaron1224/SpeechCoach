@@ -29,6 +29,7 @@ import {
   drawsRandomCharacter,
   emptyCustomDraft,
   initialSetupDraft,
+  limitNotes,
   pickJobRole,
   toggleTrait,
   typeJobRole,
@@ -82,6 +83,8 @@ export interface BriefViewState {
   failureMessage: string | null;
   /** Daily life offers 換一個. */
   canDrawAnother: boolean;
+  /** Podcast coach: what will be discussed and the tidied notes, shown in place of `brief`. */
+  material: { topicSummary: string; cleanedNotes: readonly string[] } | null;
 }
 
 export interface CustomCharacterViewState {
@@ -106,6 +109,8 @@ export interface ConversationInfo {
   sessionId: string;
   voiceId: string;
   trainingMode: TrainingMode;
+  /** Podcast coach: the notes to glance at; empty for everyone else. */
+  notes: readonly string[];
 }
 
 export interface ScenarioFlowState {
@@ -136,6 +141,9 @@ export interface ScenarioFlowController {
   setJobDescription(text: string): void;
   finishJobSetup(): void;
   setCustomScenarioText(text: string): void;
+  setRawNotes(text: string): void;
+  /** Podcast coach: prepares the discussion from the notes. */
+  submitNotes(): void;
   /** Prepares a brief for one of the character's scenario types. */
   chooseScenario(scenarioId: string): void;
   /** Prepares a brief for the scenario the user typed. */
@@ -340,6 +348,7 @@ export function createScenarioFlowController(
         title: fallbackTitle(selection.personaId),
         failureMessage: null,
         canDrawAnother: drawsRandomCharacter(selection.personaId),
+        material: null,
       },
     });
     request("prepare", (requestId) => ({ type: "scenario.prepare", requestId, selection }));
@@ -384,6 +393,10 @@ export function createScenarioFlowController(
           status: "ready",
           brief: event.brief,
           title: event.characterName.trim() || state.brief?.title || "",
+          material:
+            event.topicSummary !== undefined
+              ? { topicSummary: event.topicSummary, cleanedNotes: event.cleanedNotes ?? [] }
+              : null,
           failureMessage: null,
         });
         return;
@@ -410,6 +423,7 @@ export function createScenarioFlowController(
             sessionId: event.sessionId,
             voiceId: event.voiceId,
             trainingMode: event.trainingMode,
+            notes: brief.material?.cleanedNotes ?? [],
           },
         });
         return;
@@ -573,6 +587,15 @@ export function createScenarioFlowController(
 
     setCustomScenarioText(customScenarioText) {
       updateSetup((draft) => ({ ...draft, customScenarioText }));
+    },
+
+    setRawNotes(text) {
+      updateSetup((draft) => ({ ...draft, rawNotes: limitNotes(text) }));
+    },
+
+    submitNotes() {
+      if (state.screen !== "setup") return;
+      prepareFromSetup({ kind: "notes" });
     },
 
     chooseScenario(scenarioId) {

@@ -47,7 +47,7 @@ export interface RoleplayScenarioDefinition {
 }
 
 export interface RoleplayPersonaDefinition {
-  personaId: Exclude<PersonaId, "ielts_coach" | "daily_life" | "custom">;
+  personaId: Exclude<PersonaId, "ielts_coach" | "podcast_coach" | "daily_life" | "custom">;
   labelZh: string;
   /** Every character of this persona file; the lead of each scenario is listed in its cast. */
   characters: CharacterProfile[];

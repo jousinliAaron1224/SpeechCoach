@@ -210,6 +210,10 @@ export function createSupabasePersistence(
       );
     },
 
+    async saveDebrief({ sessionId, debrief }) {
+      await patchSession(sessionId, { debrief_json: debrief }, "debrief update");
+    },
+
     async mergeAssistCache({ sessionId, turnId, role, patch }) {
       // A database function, because a plain PATCH would replace the whole jsonb value
       await expectOk(

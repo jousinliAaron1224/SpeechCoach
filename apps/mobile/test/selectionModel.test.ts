@@ -14,6 +14,7 @@ import {
   toggleTrait,
   typeJobRole,
   upsertSavedCharacter,
+  withPastedNotes,
   withShownLifeCharacter,
 } from "../src/scenario/selectionModel";
 
@@ -178,5 +179,14 @@ describe("Character selection model", () => {
     const list = upsertSavedCharacter([b, a], renamed);
     expect(list.map((c) => c.characterId)).toEqual(["b", "a"]);
     expect(list[1]!.fields.role).toBe("Neighbour");
+  });
+});
+
+describe("podcast notes", () => {
+  it("adds pasted text on its own line, ignores an empty clipboard and stays within the limit", () => {
+    expect(withPastedNotes("", " a \n")).toBe("a");
+    expect(withPastedNotes("a\n", "b")).toBe("a\nb");
+    expect(withPastedNotes("a", "  ")).toBe("a");
+    expect(withPastedNotes("a", "x".repeat(5000))).toHaveLength(4000);
   });
 });

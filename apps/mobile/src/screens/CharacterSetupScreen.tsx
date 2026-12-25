@@ -1,18 +1,20 @@
 /**
  * Setup of a built-in character: the interviewer's job first, then difficulty (or the
  * IELTS target band), accent, and a scenario type or the user's own. Daily life has
- * no scenario types and goes straight to its brief.
+ * no scenario types and goes straight to its brief; the podcast coach takes pasted notes.
  */
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   ACCENTS,
   ACCENT_LABELS,
+  MAX_RAW_NOTES_CHARS,
   SENIORITIES,
   SENIORITY_LABELS,
   personaCatalogEntry,
   type Difficulty,
   type TargetBand,
 } from "@speechcoach/protocol";
+import * as Clipboard from "expo-clipboard";
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { ScenarioFlowController } from "../scenario/createScenarioFlowController";
@@ -23,6 +25,8 @@ import {
   drawsRandomCharacter,
   levelChoiceFor,
   scenarioFieldLabelFor,
+  talksAboutNotes,
+  withPastedNotes,
   type SetupDraft,
 } from "../scenario/selectionModel";
 import { SoftPressable } from "../ui/conversation/SoftPressable";
@@ -34,7 +38,7 @@ import {
   TextBox,
   TextBoxWithSubmit,
 } from "../ui/setup/setupControls";
-import { colors, iconSizes, radii, spacing, typography } from "../ui/theme";
+import { colors, iconSizes, radii, sizes, spacing, typography } from "../ui/theme";
 
 const ACCENT_OPTIONS = ACCENTS.map((accent) => ({ value: accent, label: ACCENT_LABELS[accent] }));
 const SENIORITY_OPTIONS = SENIORITIES.map((seniority) => ({
@@ -95,6 +99,61 @@ export function CharacterSetupScreen({ flow, setup }: CharacterSetupScreenProps)
           value={setup.job.jobDescription}
           onChangeText={flow.setJobDescription}
           accessibilityLabel="職缺內容"
+        />
+      </SetupScreenFrame>
+    );
+  }
+
+  if (talksAboutNotes(setup.personaId)) {
+    const paste = async () => {
+      // Refused or unavailable: the box simply stays as it is
+      const text = await Clipboard.getStringAsync().catch(() => "");
+      flow.setRawNotes(
+        withPastedNotes(flow.getState().setup?.rawNotes ?? "", text),
+      );
+    };
+    return (
+      <SetupScreenFrame
+        title={entry.label}
+        onBack={back}
+        footer={
+          <ActionButton
+            label="下一步"
+            disabled={setup.rawNotes.trim().length === 0}
+            onPress={flow.submitNotes}
+          />
+        }
+      >
+        <FieldLabel>筆記</FieldLabel>
+        <TextBox
+          large
+          value={setup.rawNotes}
+          onChangeText={flow.setRawNotes}
+          maxLength={MAX_RAW_NOTES_CHARS}
+          accessibilityLabel="筆記"
+          style={styles.notes}
+        />
+        <View style={styles.notesActions}>
+          <SoftPressable
+            accessibilityRole="button"
+            accessibilityLabel="貼上剪貼簿"
+            onPress={() => void paste()}
+            style={styles.paste}
+          >
+            <Ionicons name="clipboard-outline" size={iconSizes.sm} color={colors.brandPrimary} />
+            <Text style={styles.pasteLabel}>貼上剪貼簿</Text>
+          </SoftPressable>
+          <Text style={styles.counter}>
+            {setup.rawNotes.length} / {MAX_RAW_NOTES_CHARS}
+          </Text>
+        </View>
+
+        <FieldLabel>口音</FieldLabel>
+        <ChoiceChips
+          label="口音"
+          options={ACCENT_OPTIONS}
+          selected={[setup.accent]}
+          onSelect={flow.setAccent}
         />
       </SetupScreenFrame>
     );
@@ -182,6 +241,32 @@ export function CharacterSetupScreen({ flow, setup }: CharacterSetupScreenProps)
 const styles = StyleSheet.create({
   gap: {
     height: spacing.md,
+  },
+  notes: {
+    height: 260,
+  },
+  notesActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: spacing.md,
+  },
+  paste: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    minHeight: sizes.minTouchTarget,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radii.pill,
+    backgroundColor: colors.brandSoft,
+  },
+  pasteLabel: {
+    ...typography.label,
+    color: colors.brandPrimary,
+  },
+  counter: {
+    ...typography.numeric,
+    color: colors.inkSecondary,
   },
   scenarioList: {
     gap: spacing.sm,

@@ -135,17 +135,11 @@ function fallbackField(text: string): string {
   return clipped.length > 0 ? `${clipped}…` : "—";
 }
 
-/**
- * Reads the model's scenario JSON. Returns null when the answer is not a usable object;
- * single bad brief fields are repaired from the plan's fallback wording.
- */
-export function parseGeneratedScenario(raw: string, plan: ScenarioPlan): GeneratedScenario | null {
-  const json = extractJsonObject(raw);
-  if (!json) return null;
-  const briefRaw = json.brief;
-  if (!briefRaw || typeof briefRaw !== "object" || Array.isArray(briefRaw)) return null;
-  const briefJson = briefRaw as Record<string, unknown>;
-
+/** The four brief fields, each repaired from the plan's fallback wording when unusable. */
+export function parseBrief(
+  briefJson: Record<string, unknown>,
+  plan: ScenarioPlan,
+): { brief: ScenarioBrief; repairedFields: Array<keyof ScenarioBrief> } {
   const repairedFields: Array<keyof ScenarioBrief> = [];
   const brief = {} as ScenarioBrief;
   for (const [field, jsonKey, label] of BRIEF_KEYS) {
@@ -157,6 +151,19 @@ export function parseGeneratedScenario(raw: string, plan: ScenarioPlan): Generat
       brief[field] = fallbackField(plan.fallbackBrief[field]);
     }
   }
+  return { brief, repairedFields };
+}
+
+/**
+ * Reads the model's scenario JSON. Returns null when the answer is not a usable object;
+ * single bad brief fields are repaired from the plan's fallback wording.
+ */
+export function parseGeneratedScenario(raw: string, plan: ScenarioPlan): GeneratedScenario | null {
+  const json = extractJsonObject(raw);
+  if (!json) return null;
+  const briefRaw = json.brief;
+  if (!briefRaw || typeof briefRaw !== "object" || Array.isArray(briefRaw)) return null;
+  const { brief, repairedFields } = parseBrief(briefRaw as Record<string, unknown>, plan);
   // A brief the model got entirely wrong is a failed generation, not a repaired one.
   if (repairedFields.length === BRIEF_KEYS.length) return null;
 

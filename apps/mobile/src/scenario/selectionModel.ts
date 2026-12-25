@@ -8,6 +8,7 @@ import {
   DIFFICULTIES,
   DIFFICULTY_LABELS,
   MAX_CUSTOM_TRAITS,
+  MAX_RAW_NOTES_CHARS,
   TARGET_BANDS,
   personaCatalogEntry,
   type Accent,
@@ -63,6 +64,8 @@ export interface SetupDraft {
   job: JobDraft;
   /** The user's own scenario (or IELTS topic), typed in place of a prepared one. */
   customScenarioText: string;
+  /** Podcast coach: the pasted notes. */
+  rawNotes: string;
 }
 
 export function initialSetupDraft(
@@ -77,6 +80,7 @@ export function initialSetupDraft(
     accent: remembered.accent,
     job: { pickedRole: null, typedRole: "", seniority: null, jobDescription: "" },
     customScenarioText: "",
+    rawNotes: "",
   };
 }
 
@@ -158,9 +162,27 @@ export function drawsRandomCharacter(personaId: PersonaId): boolean {
   return personaId === "daily_life";
 }
 
+/** The podcast coach talks about pasted notes: no scenario types and no difficulty. */
+export function talksAboutNotes(personaId: PersonaId): boolean {
+  return personaId === "podcast_coach";
+}
+
+export function limitNotes(text: string): string {
+  return text.slice(0, MAX_RAW_NOTES_CHARS);
+}
+
+/** Pasting adds to what is already there, on a line of its own. */
+export function withPastedNotes(notes: string, pasted: string): string {
+  const text = pasted.trim();
+  if (text.length === 0) return notes;
+  const kept = notes.trimEnd();
+  return limitNotes(kept.length > 0 ? `${kept}\n${text}` : text);
+}
+
 export type ScenarioChoice =
   | { kind: "prepared"; scenarioId: string }
   | { kind: "ownText" }
+  | { kind: "notes" }
   | { kind: "random" };
 
 /**
@@ -172,6 +194,12 @@ export function buildSelection(
   choice: ScenarioChoice,
   excludeLifeCharacterIds: readonly string[] = [],
 ): ScenarioSelection | null {
+  if (talksAboutNotes(draft.personaId)) {
+    const rawNotes = draft.rawNotes.trim();
+    if (choice.kind !== "notes" || rawNotes.length === 0) return null;
+    return { personaId: draft.personaId, accent: draft.accent, rawNotes };
+  }
+
   const entry = personaCatalogEntry(draft.personaId);
   const base: ScenarioSelection = {
     personaId: draft.personaId,
@@ -207,6 +235,7 @@ export function buildSelection(
       return { ...withJob, customScenarioText: text };
     }
     case "random":
+    case "notes":
       return null;
   }
 }
