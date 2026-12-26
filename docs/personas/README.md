@@ -12,7 +12,7 @@
 | 2 | 雅思口說教練 | [02-ielts-coach.md](02-ielts-coach.md) | **口說教練** | 目標分數 5.5／6.5／7+ | 4 個練習類型＋自己輸入題目 |
 | 3 | 主管 | [03-manager.md](03-manager.md) | 真實情境 | 溫和／一般／難搞 | 4 個準備好的情境＋自己輸入 |
 | 4 | 海外客戶 | [04-overseas-client.md](04-overseas-client.md) | 真實情境 | 溫和／一般／難搞 | 4 個準備好的情境＋自己輸入 |
-| 5 | 面試官 | [05-interviewer.md](05-interviewer.md) | 真實情境 | 溫和／一般／難搞 | 4 種面試＋自己輸入（可貼職缺） |
+| 5 | 面試官 | [05-interviewer.md](05-interviewer.md) | 真實情境 | 溫和／一般／難搞 | 4 種面試＋自己輸入（可貼職缺、可上傳履歷） |
 | 6 | 生活角色 | [06-daily-life.md](06-daily-life.md) | 真實情境 | 溫和／一般／難搞 | 點進去隨機遇到一位＋前情提要 |
 | — | 自訂角色 | [custom-character.md](custom-character.md) | 真實情境 | 溫和／一般／難搞 | 使用者自己設定或用一段話描述 |
 
