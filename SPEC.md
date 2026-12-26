@@ -129,8 +129,8 @@
 - **核心資料實體（PostgreSQL / Supabase）**：
   - `profiles`：用戶基本資料、預設偏好（`chinese_rescue_default`、`tts_speed`、`voice_preference`），以及為未來商業化預留的欄位（`free_sessions_remaining` 匿名預設 1、登入後 +2；`subscription_status`；`locked_price_tier`）。
   - `scenarios`：內建角色情境與用戶自訂角色（角色識別 `persona_id`、是否自訂 `is_custom`、標題、分類、對話人數模式 `solo` / `group`、角色設定陣列 `participants[]`——含姓名、職務、性格原型、說話風格、獨立 `voiceId`——以及 System Prompt 與阻力參數）。
-  - `sessions`：單次練習場次（關聯用戶與情境、角色 `persona_id`、難度 `difficulty`（`gentle` / `normal` / `tough`，雅思教練為目標分數 `target_band`）、口音 `accent`（`us` / `uk`）、本場 AI 生成的情境細節與前情提要 `scenario_brief`、訓練模式 `training_mode`、本場是否使用履歷與當時的摘要快照 `resume_snapshot`、開關狀態、開始／結束時間、狀態，並預留成本遙測欄位 `duration_seconds`、`turn_count`、`estimated_tts_chars`）。
-  - `resumes`：每位用戶一份目前履歷（原始檔存 Supabase Storage 私有 bucket、檔名 `file_name`、抽出的文字 `extracted_text`、結構化摘要 `summary` JSON、更新時間）；RLS 僅本人可讀寫，可刪除，刪除時連同原始檔一併移除。
+  - `sessions`：單次練習場次（關聯用戶與情境、角色 `persona_id`、難度 `difficulty`（`gentle` / `normal` / `tough`，雅思教練為目標分數 `target_band`）、口音 `accent`（`us` / `uk`）、本場 AI 生成的情境細節與前情提要 `scenario_brief`、訓練模式 `training_mode`、本場是否使用履歷與當時的摘要快照 `resume_snapshot`（刪除履歷時一併清除）、開關狀態、開始／結束時間、狀態，並預留成本遙測欄位 `duration_seconds`、`turn_count`、`estimated_tts_chars`）。
+  - `resumes`：每位用戶一份目前履歷（原始檔存 Supabase Storage 私有 bucket、檔名 `file_name`、抽出的文字 `extracted_text`、結構化摘要 `summary` JSON、更新時間）；RLS 僅本人可讀寫，可刪除，刪除時連同原始檔與過往 `sessions` 的 `resume_snapshot` 一併移除，已產生的對話回顧保留。
   - `messages`：每輪對話紀錄（角色、發言角色識別 `speaker_id`／顯示名稱、逐字稿文字、是否為求救輪次、音訊快取參考、可選的雙軌改寫／翻譯快取）。
   - `conversation_reviews`：整場結束後產出的對話回顧結構化內容（永久免費可回看，不綁架資料）。
   - `saved_expressions`：用戶收藏的道地表達與例句（含快取語音，永久免費可重播）。
